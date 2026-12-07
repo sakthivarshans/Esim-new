@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
 import { MCS51_REFERENCE, RV32I_REFERENCE } from '../cpu/mcuPrograms';
 import type { McuArch } from '../cpu/types';
@@ -15,11 +15,22 @@ export const McuReferenceModal: React.FC<McuReferenceModalProps> = ({
   const [arch, setArch] = useState<McuArch>(initialArch);
   const sections = arch === 'rv32i' ? RV32I_REFERENCE : MCS51_REFERENCE;
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="MCU Assembly and Register Reference"
+      aria-labelledby="mcu-ref-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B1530]/40 p-4 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -28,17 +39,19 @@ export const McuReferenceModal: React.FC<McuReferenceModalProps> = ({
       <div className="panel-surface flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl overflow-hidden bg-white">
         <div className="flex items-center justify-between border-b border-[#E4E0F0] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <BookOpen className="h-4 w-4 text-[#6C3BE8]" />
-            <h2 className="text-[14px] font-semibold text-[#1B1530]">
-              Microcontroller Assembly & Register Reference
+            <BookOpen className="h-4 w-4 text-[#6C3BE8]" aria-hidden="true" />
+            <h2 id="mcu-ref-title" className="text-[14px] font-semibold text-[#1B1530]">
+              Microcontroller Assembly &amp; Register Reference
             </h2>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex rounded-lg border border-[#E4E0F0] bg-[#F6F5FB] p-0.5">
+            <div role="tablist" aria-label="MCU Architecture" className="flex rounded-lg border border-[#E4E0F0] bg-[#F6F5FB] p-0.5">
               <button
                 type="button"
+                role="tab"
+                aria-selected={arch === 'rv32i'}
                 onClick={() => setArch('rv32i')}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#6C3BE8] ${
                   arch === 'rv32i'
                     ? 'bg-[#6C3BE8] text-white'
                     : 'text-[#6E6A85] hover:text-[#1B1530]'
@@ -48,8 +61,10 @@ export const McuReferenceModal: React.FC<McuReferenceModalProps> = ({
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={arch === 'mcs51'}
                 onClick={() => setArch('mcs51')}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#6C3BE8] ${
                   arch === 'mcs51'
                     ? 'bg-[#6C3BE8] text-white'
                     : 'text-[#6E6A85] hover:text-[#1B1530]'
@@ -62,7 +77,7 @@ export const McuReferenceModal: React.FC<McuReferenceModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close reference"
-              className="rounded-lg p-1.5 text-[#6E6A85] hover:bg-[#F6F5FB] hover:text-[#1B1530]"
+              className="rounded-lg p-1.5 text-[#6E6A85] hover:bg-[#F6F5FB] hover:text-[#1B1530] focus-visible:outline-2 focus-visible:outline-[#6C3BE8]"
             >
               <X className="h-4 w-4" />
             </button>

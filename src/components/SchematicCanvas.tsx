@@ -169,12 +169,21 @@ function getWireFlow(
   return 0;
 }
 
-function getWireVoltage(
-  wire: WireInstance,
-  compMap: Map<string, ComponentInstance>,
+interface PrecomputedWireGeom {
+  wire: WireInstance;
+  ptsStr: string;
+  segs: { x1: number; y1: number; x2: number; y2: number; len: number }[];
+  totalLen: number;
+  midPt: WirePoint;
+  fallbackPinKey?: string;
+}
+
+function getWireVoltageFast(
+  geom: PrecomputedWireGeom,
   result: SolverResult | null
 ): number | undefined {
   if (!result || !result.ok) return undefined;
+  const { wire, fallbackPinKey } = geom;
   if (wire.from) {
     const v = result.pinVoltages[`${wire.from.componentId}.${wire.from.pinId}`];
     if (v !== undefined) return v;
@@ -183,19 +192,325 @@ function getWireVoltage(
     const v = result.pinVoltages[`${wire.to.componentId}.${wire.to.pinId}`];
     if (v !== undefined) return v;
   }
-  // Fallback: match any pin sitting on this wire
-  for (const c of compMap.values()) {
-    const def = PARTS_BY_TYPE[c.type];
-    for (const p of def.pins) {
-      const wp = getPinWorldPos(c, p);
-      if (pointHitsWire(wp, wire, 2)) {
-        const v = result.pinVoltages[`${c.id}.${p.id}`];
-        if (v !== undefined) return v;
-      }
-    }
+  if (fallbackPinKey) {
+    return result.pinVoltages[fallbackPinKey];
   }
   return undefined;
 }
+
+interface ComponentsLayerProps {
+  components: ComponentInstance[];
+  solverResult: SolverResult | null;
+  selectedCompIds: string[];
+  symbolStandard: SymbolStandard;
+  overlays: CanvasOverlays;
+  recentlyFailedIds: Set<string>;
+  hoveredPin: {
+    componentId: string;
+    pinId: string;
+    ref: string;
+    pinName: string;
+    x: number;
+    y: number;
+  } | null;
+  onPartPointerDown: (e: React.PointerEvent, comp: ComponentInstance) => void;
+  onPinPointerDown: (
+    e: React.PointerEvent,
+    comp: ComponentInstance,
+    pinId: string,
+    worldPos: WirePoint
+  ) => void;
+  onHoverPin: (
+    pin: {
+      componentId: string;
+      pinId: string;
+      ref: string;
+      pinName: string;
+      x: number;
+      y: number;
+    } | null
+  ) => void;
+  onTransientPropChange: (compId: string, key: string, value: number | boolean | string) => void;
+}
+
+const SchematicComponentsLayer: React.FC<ComponentsLayerProps> = React.memo(
+  ({
+    components,
+    solverResult,
+    selectedCompIds,
+    symbolStandard,
+    overlays,
+    recentlyFailedIds,
+    hoveredPin,
+    onPartPointerDown,
+    onPinPointerDown,
+    onHoverPin,
+    onTransientPropChange,
+  }) => {
+    const selectedSet = useMemo(() => new Set(selectedCompIds), [selectedCompIds]);
+    return (
+      <>
+        {components.map((comp) => {
+          const def = PARTS_BY_TYPE[comp.type];
+          const isSelected = selectedSet.has(comp.id);
+          const tel = solverResult?.telemetry[comp.id];
+          const valLabel = formatPartPrimaryValue(comp);
+
+          const maxPct = tel ? Math.max(tel.currentPct, tel.voltagePct, tel.powerPct) : 0;
+          let healthColor = '#1FA971';
+          let healthBadgeText = 'OK';
+          if (comp.failed || tel?.operatingState === 'FAILED') {
+            healthColor = '#E5484D';
+            healthBadgeText = 'FAIL';
+          } else if (tel?.operatingState === 'OVERLOADED' || maxPct > 100) {
+            healthColor = '#E5484D';
+            healthBadgeText = 'OVL';
+          } else if (tel?.operatingState === 'UNDERDRIVEN') {
+            healthColor = '#E8A317';
+            healthBadgeText = 'LOW';
+          } else if (maxPct > 70) {
+            healthColor = '#E8A317';
+            healthBadgeText = `${Math.round(maxPct)}%`;
+          }
+
+          const transformStr = `translate(${comp.x}, ${comp.y}) rotate(${comp.rotation}) scale(${comp.flipX ? -1 : 1}, ${comp.flipY ? -1 : 1})`;
+
+          const isMcuPart = comp.type === 'rv32i_mcu' || comp.type === 'mcs51_mcu';
+          const isTallPart =
+            comp.type === 'npn_bjt' ||
+            comp.type === 'pnp_bjt' ||
+            comp.type === 'n_mosfet' ||
+            comp.type === 'p_mosfet' ||
+            comp.type === 'op_amp' ||
+            comp.type === 'relay';
+          const refY =
+            comp.type === 'ground' ? 24 : isMcuPart ? -92 : isTallPart ? -38 : -28;
+          const valY =
+            comp.type === 'battery' ? 42 : isMcuPart ? 95 : isTallPart ? 40 : 28;
+          const liveY = valY + 11;
+          const regionText = tel?.region;
+          const regionColor =
+            regionText === 'SATURATION'
+              ? '#1FA971'
+              : regionText === 'ACTIVE'
+              ? '#6C3BE8'
+              : '#6E6A85';
+          const regionW = regionText === 'SATURATION' ? 58 : 42;
+
+          return (
+            <g key={comp.id}>
+              <g
+                transform={transformStr}
+                onPointerDown={(e) => onPartPointerDown(e, comp)}
+                className={
+                  comp.type === 'spst_switch' || comp.type === 'push_button'
+                    ? 'cursor-pointer'
+                    : 'cursor-move'
+                }
+              >
+                {isSelected && (
+                  <rect
+                    x={def.bounds.x - 5}
+                    y={def.bounds.y - 5}
+                    width={def.bounds.w + 10}
+                    height={def.bounds.h + 10}
+                    rx={8}
+                    fill="#EFEAFD"
+                    fillOpacity={0.35}
+                    stroke="#6C3BE8"
+                    strokeWidth={1.2}
+                    strokeDasharray="3 2"
+                    data-no-export="true"
+                  />
+                )}
+                <rect
+                  x={def.bounds.x}
+                  y={def.bounds.y}
+                  width={def.bounds.w}
+                  height={def.bounds.h}
+                  fill="transparent"
+                  data-no-export="true"
+                />
+                <PartSymbol
+                  type={comp.type}
+                  props={comp.props}
+                  standard={symbolStandard}
+                  failed={comp.failed}
+                  justFailed={recentlyFailedIds.has(comp.id)}
+                  selected={isSelected}
+                  telemetry={tel}
+                  showLight={overlays.light}
+                />
+              </g>
+
+              <g transform={`translate(${comp.x}, ${comp.y})`} pointerEvents="none">
+                <text
+                  x={0}
+                  y={refY}
+                  textAnchor="middle"
+                  fontSize={10.5}
+                  fontWeight={600}
+                  fill={comp.failed ? '#E5484D' : '#1B1530'}
+                >
+                  {comp.ref}
+                </text>
+                {overlays.values && valLabel && (
+                  <text
+                    x={0}
+                    y={valY}
+                    textAnchor="middle"
+                    fontSize={9.5}
+                    className="font-mono-num"
+                    fill="#6E6A85"
+                  >
+                    {valLabel}
+                  </text>
+                )}
+                {overlays.values &&
+                  solverResult?.ok &&
+                  tel &&
+                  comp.type !== 'ground' &&
+                  comp.type !== 'voltmeter' &&
+                  comp.type !== 'ammeter' &&
+                  comp.type !== 'scope_probe' && (
+                    <text
+                      x={0}
+                      y={liveY}
+                      textAnchor="middle"
+                      fontSize={9}
+                      className="font-mono-num"
+                      fill="#6C3BE8"
+                    >
+                      {comp.type === 'dc_motor'
+                        ? `${Math.round(tel.motorRpm ?? 0)} RPM · ${formatSIMeter(Math.abs(tel.currentThrough), 'A')}`
+                        : comp.type === 'logic_gate'
+                        ? `${tel.logicLevel ?? 'LOW'} (${tel.voltageAcross.toFixed(2)} V)`
+                        : `${formatSIMeter(tel.voltageAcross, 'V')} · ${formatSIMeter(Math.abs(tel.currentThrough), 'A')}`}
+                    </text>
+                  )}
+
+                {solverResult?.ok && regionText && !comp.failed && (
+                  <g transform={`translate(-34, ${refY + 11})`}>
+                    <rect
+                      x={-regionW / 2}
+                      y={-6}
+                      width={regionW}
+                      height={12}
+                      rx={3}
+                      fill="#FFFFFF"
+                      stroke={regionColor}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={0}
+                      y={2.5}
+                      textAnchor="middle"
+                      fontSize={6.8}
+                      fontWeight={700}
+                      className="font-mono-num"
+                      fill={regionColor}
+                    >
+                      {regionText}
+                    </text>
+                  </g>
+                )}
+
+                {overlays.health && comp.type !== 'ground' && (
+                  <g transform={`translate(${isMcuPart ? 36 : 28}, ${isMcuPart ? -90 : isTallPart ? -36 : -26})`}>
+                    <rect
+                      x={-13}
+                      y={-7}
+                      width={26}
+                      height={13}
+                      rx={4}
+                      fill="#FFFFFF"
+                      stroke={healthColor}
+                      strokeWidth={1.1}
+                    />
+                    <text
+                      x={0}
+                      y={2.5}
+                      textAnchor="middle"
+                      fontSize={7.5}
+                      fontWeight={700}
+                      className="font-mono-num"
+                      fill={healthColor}
+                    >
+                      {healthBadgeText}
+                    </text>
+                  </g>
+                )}
+              </g>
+
+              {isSelected && comp.type === 'potentiometer' && (
+                <g
+                  transform={`translate(${comp.x}, ${comp.y + 48})`}
+                  data-no-export="true"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <rect x={-34} y={-10} width={68} height={20} rx={6} fill="#FFFFFF" stroke="#E4E0F0" />
+                  <foreignObject x={-30} y={-8} width={60} height={16}>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Number(comp.props.wiper ?? 50)}
+                      onChange={(e) =>
+                        onTransientPropChange(comp.id, 'wiper', Number(e.target.value))
+                      }
+                      aria-label={`${comp.ref} wiper`}
+                      className="h-3 w-full accent-[#6C3BE8] cursor-pointer"
+                    />
+                  </foreignObject>
+                </g>
+              )}
+
+              {def.pins.map((pin) => {
+                const wp = getPinWorldPos(comp, pin);
+                const pinKey = `${comp.id}.${pin.id}`;
+                const isHovered =
+                  hoveredPin?.componentId === comp.id && hoveredPin?.pinId === pin.id;
+                return (
+                  <g key={pinKey}>
+                    <circle
+                      cx={wp.x}
+                      cy={wp.y}
+                      r={isHovered ? 4.8 : 2.6}
+                      fill={isHovered ? '#6C3BE8' : '#FFFFFF'}
+                      stroke="#6C3BE8"
+                      strokeWidth={1.3}
+                      data-no-export="true"
+                    />
+                    <circle
+                      cx={wp.x}
+                      cy={wp.y}
+                      r={9}
+                      fill="transparent"
+                      className="cursor-crosshair"
+                      data-no-export="true"
+                      onPointerEnter={() =>
+                        onHoverPin({
+                          componentId: comp.id,
+                          pinId: pin.id,
+                          ref: comp.ref,
+                          pinName: pin.name,
+                          x: wp.x,
+                          y: wp.y,
+                        })
+                      }
+                      onPointerLeave={() => onHoverPin(null)}
+                      onPointerDown={(e) => onPinPointerDown(e, comp, pin.id, wp)}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })}
+      </>
+    );
+  }
+);
 
 function formatPartPrimaryValue(comp: ComponentInstance): string {
   switch (comp.type) {
@@ -329,15 +644,70 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
     [schematic.wires, schematic.components]
   );
 
-  // Smooth 60fps current-flow phase animation (only when Current overlay & Running & solved)
+  // Precompute wire polyline strings, segments, midpoints, and fallback pin key once per topology edit
+  const wireGeoms = useMemo<PrecomputedWireGeom[]>(() => {
+    const pinPositions: { key: string; pos: WirePoint }[] = [];
+    for (const c of schematic.components) {
+      const def = PARTS_BY_TYPE[c.type];
+      for (const p of def.pins) {
+        pinPositions.push({ key: `${c.id}.${p.id}`, pos: getPinWorldPos(c, p) });
+      }
+    }
+
+    return schematic.wires.map((wire) => {
+      const ptsStr = wire.points.map((p) => `${p.x},${p.y}`).join(' ');
+      const segs: { x1: number; y1: number; x2: number; y2: number; len: number }[] = [];
+      let totalLen = 0;
+      for (let i = 0; i < wire.points.length - 1; i++) {
+        const a = wire.points[i];
+        const b = wire.points[i + 1];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (len > 0) {
+          segs.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, len });
+          totalLen += len;
+        }
+      }
+      let midPt = wire.points[0] ?? { x: 0, y: 0 };
+      if (segs.length > 0) {
+        let rem = totalLen * 0.5;
+        for (const s of segs) {
+          if (rem <= s.len) {
+            const t = rem / s.len;
+            midPt = { x: s.x1 + (s.x2 - s.x1) * t, y: s.y1 + (s.y2 - s.y1) * t };
+            break;
+          }
+          rem -= s.len;
+        }
+      }
+      let fallbackPinKey: string | undefined;
+      if (!wire.from && !wire.to) {
+        for (const pp of pinPositions) {
+          if (pointHitsWire(pp.pos, wire, 2)) {
+            fallbackPinKey = pp.key;
+            break;
+          }
+        }
+      }
+      return { wire, ptsStr, segs, totalLen, midPt, fallbackPinKey };
+    });
+  }, [schematic.wires, schematic.components]);
+
+  // Throttled ~30fps current-flow phase animation (skipped when reduced-motion enabled)
   useEffect(() => {
     if (!overlays.current || !isRunning || !solverResult?.ok) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
     let rafId = 0;
     let last = performance.now();
+    let lastCommit = last;
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      setFlowPhase((p) => (p + dt) % 1000);
+      if (now - lastCommit >= 32) {
+        const dt = Math.min(0.08, (now - last) / 1000);
+        last = now;
+        lastCommit = now;
+        setFlowPhase((p) => (p + dt) % 1000);
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -679,7 +1049,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
     }
   };
 
-  const handlePinPointerDown = (
+  const handlePinPointerDown = useCallback((
     e: React.PointerEvent,
     comp: ComponentInstance,
     pinId: string,
@@ -698,9 +1068,9 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
         horizontalFirst: true,
       });
     }
-  };
+  }, [spacePressed, wiring, finishWiringAt]);
 
-  const handlePartPointerDown = (e: React.PointerEvent, comp: ComponentInstance) => {
+  const handlePartPointerDown = useCallback((e: React.PointerEvent, comp: ComponentInstance) => {
     e.stopPropagation();
     if (e.button !== 0 || spacePressed) return;
 
@@ -737,7 +1107,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
       origPositions,
       moved: false,
     });
-  };
+  }, [spacePressed, wiring, onTransientPropChange, clientToWorld, selectedCompIds, selectedWireIds, onSelect, compMap]);
 
   // Pre-run fatal diagnostics banner
   const fatalDiag = solverResult && !solverResult.ok ? solverResult.diagnostics.find((d) => d.severity === 'error') : null;
@@ -932,11 +1302,12 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
 
         {/* World transform layer (exported to PNG/SVG) */}
         <g data-export-layer="true" transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          {/* Wires */}
-          {schematic.wires.map((wire) => {
+          {/* Wires (using precomputed segments & fast voltage lookups) */}
+          {wireGeoms.map((geom) => {
+            const { wire, ptsStr, segs, totalLen, midPt } = geom;
             const isSelected = selectedWireIds.includes(wire.id);
             const isHovered = hoveredWireId === wire.id;
-            const netVoltage = getWireVoltage(wire, compMap, solverResult);
+            const netVoltage = getWireVoltageFast(geom, solverResult);
             const wireColor = isSelected
               ? '#6C3BE8'
               : overlays.voltage && solverResult?.ok
@@ -944,40 +1315,24 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
               : isHovered
               ? '#5B2DD0'
               : '#1B1530';
-            const ptsStr = wire.points.map((p) => `${p.x},${p.y}`).join(' ');
 
-            // Compute current dots if Current overlay active
             const flowAmps = overlays.current && isRunning && solverResult?.ok
               ? getWireFlow(wire, compMap, solverResult)
               : 0;
             const absFlow = Math.abs(flowAmps);
-            const showDots = absFlow > 1e-6;
-
-            // Build segment lengths for dot interpolation
-            const segs: { x1: number; y1: number; x2: number; y2: number; len: number }[] = [];
-            let totalLen = 0;
-            for (let i = 0; i < wire.points.length - 1; i++) {
-              const a = wire.points[i];
-              const b = wire.points[i + 1];
-              const len = Math.hypot(b.x - a.x, b.y - a.y);
-              if (len > 0) {
-                segs.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, len });
-                totalLen += len;
-              }
-            }
+            const showDots = absFlow > 1e-6 && totalLen > 0;
 
             const dots: { x: number; y: number }[] = [];
-            if (showDots && totalLen > 0) {
-              // Speed scales smoothly with log10 of current (from ~22 px/s at 1mA to ~110 px/s at 1A)
+            if (showDots) {
               const speedPx = Math.max(16, Math.min(130, 32 + Math.log10(absFlow * 1000 + 1) * 32));
-              // Spacing denser at higher current
               const spacing = Math.max(16, Math.min(34, 34 - Math.log10(absFlow * 1000 + 1) * 7));
               const dir = flowAmps >= 0 ? 1 : -1;
               const offset = ((flowPhase * speedPx * dir) % spacing + spacing) % spacing;
 
               for (let d = offset; d < totalLen; d += spacing) {
                 let rem = d;
-                for (const s of segs) {
+                for (let si = 0; si < segs.length; si++) {
+                  const s = segs[si];
                   if (rem <= s.len) {
                     const t = rem / s.len;
                     dots.push({
@@ -993,7 +1348,6 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
 
             return (
               <g key={wire.id}>
-                {/* Wide invisible hit target */}
                 <polyline
                   points={ptsStr}
                   fill="none"
@@ -1031,50 +1385,35 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
                     strokeWidth={0.8}
                   />
                 ))}
-                {wire.probeChannel &&
-                  segs.length > 0 &&
-                  (() => {
-                    let rem = totalLen * 0.5;
-                    let midPt = wire.points[0];
-                    for (const s of segs) {
-                      if (rem <= s.len) {
-                        const t = rem / s.len;
-                        midPt = {
-                          x: s.x1 + (s.x2 - s.x1) * t,
-                          y: s.y1 + (s.y2 - s.y1) * t,
-                        };
-                        break;
-                      }
-                      rem -= s.len;
-                    }
-                    const chColor = SCOPE_CHANNEL_COLORS[wire.probeChannel];
-                    return (
-                      <g transform={`translate(${midPt.x}, ${midPt.y - 12})`} pointerEvents="none">
-                        <line x1={0} y1={5} x2={0} y2={12} stroke={chColor} strokeWidth={1.2} />
-                        <rect
-                          x={-13}
-                          y={-8}
-                          width={26}
-                          height={14}
-                          rx={4}
-                          fill="#FFFFFF"
-                          stroke={chColor}
-                          strokeWidth={1.3}
-                        />
-                        <text
-                          x={0}
-                          y={1.5}
-                          textAnchor="middle"
-                          fontSize={8}
-                          fontWeight={700}
-                          className="font-mono-num"
-                          fill={chColor}
-                        >
-                          CH{wire.probeChannel}
-                        </text>
-                      </g>
-                    );
-                  })()}
+                {wire.probeChannel && segs.length > 0 && (() => {
+                  const chColor = SCOPE_CHANNEL_COLORS[wire.probeChannel];
+                  return (
+                    <g transform={`translate(${midPt.x}, ${midPt.y - 12})`} pointerEvents="none">
+                      <line x1={0} y1={5} x2={0} y2={12} stroke={chColor} strokeWidth={1.2} />
+                      <rect
+                        x={-13}
+                        y={-8}
+                        width={26}
+                        height={14}
+                        rx={4}
+                        fill="#FFFFFF"
+                        stroke={chColor}
+                        strokeWidth={1.3}
+                      />
+                      <text
+                        x={0}
+                        y={1.5}
+                        textAnchor="middle"
+                        fontSize={8}
+                        fontWeight={700}
+                        className="font-mono-num"
+                        fill={chColor}
+                      >
+                        CH{wire.probeChannel}
+                      </text>
+                    </g>
+                  );
+                })()}
               </g>
             );
           })}
@@ -1096,285 +1435,20 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
             />
           )}
 
-          {/* Components */}
-          {schematic.components.map((comp) => {
-            const def = PARTS_BY_TYPE[comp.type];
-            const isSelected = selectedCompIds.includes(comp.id);
-            const tel = solverResult?.telemetry[comp.id];
-            const valLabel = formatPartPrimaryValue(comp);
-
-            // Health badge state
-            const maxPct = tel ? Math.max(tel.currentPct, tel.voltagePct, tel.powerPct) : 0;
-            let healthColor = '#1FA971';
-            let healthBadgeText = 'OK';
-            if (comp.failed || tel?.operatingState === 'FAILED') {
-              healthColor = '#E5484D';
-              healthBadgeText = 'FAIL';
-            } else if (tel?.operatingState === 'OVERLOADED' || maxPct > 100) {
-              healthColor = '#E5484D';
-              healthBadgeText = 'OVL';
-            } else if (tel?.operatingState === 'UNDERDRIVEN') {
-              healthColor = '#E8A317';
-              healthBadgeText = 'LOW';
-            } else if (maxPct > 70) {
-              healthColor = '#E8A317';
-              healthBadgeText = `${Math.round(maxPct)}%`;
-            }
-
-            const transformStr = `translate(${comp.x}, ${comp.y}) rotate(${comp.rotation}) scale(${comp.flipX ? -1 : 1}, ${comp.flipY ? -1 : 1})`;
-
-            return (
-              <g key={comp.id}>
-                {/* Component body */}
-                <g
-                  transform={transformStr}
-                  onPointerDown={(e) => handlePartPointerDown(e, comp)}
-                  className={
-                    comp.type === 'spst_switch' || comp.type === 'push_button'
-                      ? 'cursor-pointer'
-                      : 'cursor-move'
-                  }
-                >
-                  {/* Selection outline */}
-                  {isSelected && (
-                    <rect
-                      x={def.bounds.x - 5}
-                      y={def.bounds.y - 5}
-                      width={def.bounds.w + 10}
-                      height={def.bounds.h + 10}
-                      rx={8}
-                      fill="#EFEAFD"
-                      fillOpacity={0.35}
-                      stroke="#6C3BE8"
-                      strokeWidth={1.2}
-                      strokeDasharray="3 2"
-                      data-no-export="true"
-                    />
-                  )}
-                  {/* Transparent hit box */}
-                  <rect
-                    x={def.bounds.x}
-                    y={def.bounds.y}
-                    width={def.bounds.w}
-                    height={def.bounds.h}
-                    fill="transparent"
-                    data-no-export="true"
-                  />
-                  <PartSymbol
-                    type={comp.type}
-                    props={comp.props}
-                    standard={symbolStandard}
-                    failed={comp.failed}
-                    justFailed={recentlyFailedIds.has(comp.id)}
-                    selected={isSelected}
-                    telemetry={tel}
-                    showLight={overlays.light}
-                  />
-                </g>
-
-                {/* Upright labels (Ref, Value, Live V/I, Health Badge, Operating Region) */}
-                {(() => {
-                  const isMcuPart = comp.type === 'rv32i_mcu' || comp.type === 'mcs51_mcu';
-                  const isTallPart =
-                    comp.type === 'npn_bjt' ||
-                    comp.type === 'pnp_bjt' ||
-                    comp.type === 'n_mosfet' ||
-                    comp.type === 'p_mosfet' ||
-                    comp.type === 'op_amp' ||
-                    comp.type === 'relay';
-                  const refY =
-                    comp.type === 'ground' ? 24 : isMcuPart ? -92 : isTallPart ? -38 : -28;
-                  const valY =
-                    comp.type === 'battery' ? 42 : isMcuPart ? 95 : isTallPart ? 40 : 28;
-                  const liveY = valY + 11;
-                  const regionText = tel?.region;
-                  const regionColor =
-                    regionText === 'SATURATION'
-                      ? '#1FA971'
-                      : regionText === 'ACTIVE'
-                      ? '#6C3BE8'
-                      : '#6E6A85';
-                  const regionW = regionText === 'SATURATION' ? 58 : 42;
-
-                  return (
-                    <g transform={`translate(${comp.x}, ${comp.y})`} pointerEvents="none">
-                      <text
-                        x={0}
-                        y={refY}
-                        textAnchor="middle"
-                        fontSize={10.5}
-                        fontWeight={600}
-                        fill={comp.failed ? '#E5484D' : '#1B1530'}
-                      >
-                        {comp.ref}
-                      </text>
-                      {overlays.values && valLabel && (
-                        <text
-                          x={0}
-                          y={valY}
-                          textAnchor="middle"
-                          fontSize={9.5}
-                          className="font-mono-num"
-                          fill="#6E6A85"
-                        >
-                          {valLabel}
-                        </text>
-                      )}
-                      {overlays.values &&
-                        solverResult?.ok &&
-                        tel &&
-                        comp.type !== 'ground' &&
-                        comp.type !== 'voltmeter' &&
-                        comp.type !== 'ammeter' &&
-                        comp.type !== 'scope_probe' && (
-                          <text
-                            x={0}
-                            y={liveY}
-                            textAnchor="middle"
-                            fontSize={9}
-                            className="font-mono-num"
-                            fill="#6C3BE8"
-                          >
-                            {comp.type === 'dc_motor'
-                              ? `${Math.round(tel.motorRpm ?? 0)} RPM · ${formatSIMeter(Math.abs(tel.currentThrough), 'A')}`
-                              : comp.type === 'logic_gate'
-                              ? `${tel.logicLevel ?? 'LOW'} (${tel.voltageAcross.toFixed(2)} V)`
-                              : `${formatSIMeter(tel.voltageAcross, 'V')} · ${formatSIMeter(Math.abs(tel.currentThrough), 'A')}`}
-                          </text>
-                        )}
-
-                      {/* Live transistor operating region badge */}
-                      {solverResult?.ok && regionText && !comp.failed && (
-                        <g transform={`translate(-34, ${refY + 11})`}>
-                          <rect
-                            x={-regionW / 2}
-                            y={-6}
-                            width={regionW}
-                            height={12}
-                            rx={3}
-                            fill="#FFFFFF"
-                            stroke={regionColor}
-                            strokeWidth={1}
-                          />
-                          <text
-                            x={0}
-                            y={2.5}
-                            textAnchor="middle"
-                            fontSize={6.8}
-                            fontWeight={700}
-                            className="font-mono-num"
-                            fill={regionColor}
-                          >
-                            {regionText}
-                          </text>
-                        </g>
-                      )}
-
-                      {/* Health badge */}
-                      {overlays.health && comp.type !== 'ground' && (
-                        <g transform={`translate(${isMcuPart ? 36 : 28}, ${isMcuPart ? -90 : isTallPart ? -36 : -26})`}>
-                          <rect
-                            x={-13}
-                            y={-7}
-                            width={26}
-                            height={13}
-                            rx={4}
-                            fill="#FFFFFF"
-                            stroke={healthColor}
-                            strokeWidth={1.1}
-                          />
-                          <text
-                            x={0}
-                            y={2.5}
-                            textAnchor="middle"
-                            fontSize={7.5}
-                            fontWeight={700}
-                            className="font-mono-num"
-                            fill={healthColor}
-                          >
-                            {healthBadgeText}
-                          </text>
-                        </g>
-                      )}
-                    </g>
-                  );
-                })()}
-
-                {/* Interactive Potentiometer on-canvas slider when selected */}
-                {isSelected && comp.type === 'potentiometer' && (
-                  <g
-                    transform={`translate(${comp.x}, ${comp.y + 48})`}
-                    data-no-export="true"
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
-                    <rect
-                      x={-34}
-                      y={-10}
-                      width={68}
-                      height={20}
-                      rx={6}
-                      fill="#FFFFFF"
-                      stroke="#E4E0F0"
-                    />
-                    <foreignObject x={-30} y={-8} width={60} height={16}>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={Number(comp.props.wiper ?? 50)}
-                        onChange={(e) =>
-                          onTransientPropChange(comp.id, 'wiper', Number(e.target.value))
-                        }
-                        aria-label={`${comp.ref} wiper`}
-                        className="h-3 w-full accent-[#6C3BE8] cursor-pointer"
-                      />
-                    </foreignObject>
-                  </g>
-                )}
-
-                {/* Pins (interactive endpoints) */}
-                {def.pins.map((pin) => {
-                  const wp = getPinWorldPos(comp, pin);
-                  const pinKey = `${comp.id}.${pin.id}`;
-                  const isHovered =
-                    hoveredPin?.componentId === comp.id && hoveredPin?.pinId === pin.id;
-                  return (
-                    <g key={pinKey}>
-                      <circle
-                        cx={wp.x}
-                        cy={wp.y}
-                        r={isHovered ? 4.8 : 2.6}
-                        fill={isHovered ? '#6C3BE8' : '#FFFFFF'}
-                        stroke="#6C3BE8"
-                        strokeWidth={1.3}
-                        data-no-export="true"
-                      />
-                      <circle
-                        cx={wp.x}
-                        cy={wp.y}
-                        r={9}
-                        fill="transparent"
-                        className="cursor-crosshair"
-                        data-no-export="true"
-                        onPointerEnter={() =>
-                          setHoveredPin({
-                            componentId: comp.id,
-                            pinId: pin.id,
-                            ref: comp.ref,
-                            pinName: pin.name,
-                            x: wp.x,
-                            y: wp.y,
-                          })
-                        }
-                        onPointerLeave={() => setHoveredPin(null)}
-                        onPointerDown={(e) => handlePinPointerDown(e, comp, pin.id, wp)}
-                      />
-                    </g>
-                  );
-                })}
-              </g>
-            );
-          })}
+          {/* Memoized Components Layer (unchanged by 30fps flowPhase ticks) */}
+          <SchematicComponentsLayer
+            components={schematic.components}
+            solverResult={solverResult}
+            selectedCompIds={selectedCompIds}
+            symbolStandard={symbolStandard}
+            overlays={overlays}
+            recentlyFailedIds={recentlyFailedIds}
+            hoveredPin={hoveredPin}
+            onPartPointerDown={handlePartPointerDown}
+            onPinPointerDown={handlePinPointerDown}
+            onHoverPin={setHoveredPin}
+            onTransientPropChange={onTransientPropChange}
+          />
 
           {/* Pin hover tooltip (Net name + Live voltage) */}
           {hoveredPin && (

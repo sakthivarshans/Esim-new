@@ -10,6 +10,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { GUIDED_LESSONS } from '../lessons/lessonsCatalog';
 import { PARTS_CATALOG } from '../solver/partsCatalog';
 import { EXAMPLE_CIRCUITS } from '../solver/sampleCircuits';
 import type { FailureModeSetting, PartType, SimSpeedSetting, SymbolStandard } from '../solver/types';
@@ -37,11 +38,17 @@ export interface TopMenuBarProps {
   hasSelection: boolean;
   hasClipboard: boolean;
   hasFailedParts: boolean;
+  hasMcu: boolean;
+  activeLessonId: string | null;
+  lessonPanelOpen: boolean;
   onNewProject: () => void;
   onOpenProject: () => void;
   onExportPng: () => void;
   onExportSvg: () => void;
   onExportJson: () => void;
+  onExportSourceCode: () => void;
+  onExportPdf: () => void;
+  onExportZip: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onCut: () => void;
@@ -65,12 +72,14 @@ export interface TopMenuBarProps {
   onZoomOut: () => void;
   onZoomFit: () => void;
   onAddPartAtCenter: (type: PartType) => void;
+  onStartLesson: (lessonId: string) => void;
+  onToggleLessonPanel: () => void;
   onLoadExample: (exampleId: string) => void;
   onRunSelfTest: () => void;
   onOpenShortcuts: () => void;
 }
 
-type MenuKey = 'File' | 'Edit' | 'View' | 'Simulate' | 'Parts' | 'Examples' | 'Help';
+type MenuKey = 'File' | 'Edit' | 'View' | 'Simulate' | 'Parts' | 'Learn' | 'Examples' | 'Help';
 
 interface MenuItemDef {
   label: string;
@@ -84,6 +93,10 @@ interface MenuItemDef {
 export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const triggerRefs = useRef<Partial<Record<MenuKey, HTMLButtonElement | null>>>({});
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const menuOrder: MenuKey[] = ['File', 'Edit', 'View', 'Simulate', 'Parts', 'Learn', 'Examples', 'Help'];
 
   useEffect(() => {
     const handleDown = (e: MouseEvent) => {
@@ -92,7 +105,11 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+      if (e.key === 'Escape' && openMenu) {
+        const prev = openMenu;
+        setOpenMenu(null);
+        triggerRefs.current[prev]?.focus();
+      }
     };
     window.addEventListener('mousedown', handleDown);
     window.addEventListener('keydown', handleKey);
@@ -100,7 +117,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
       window.removeEventListener('mousedown', handleDown);
       window.removeEventListener('keydown', handleKey);
     };
-  }, []);
+  }, [openMenu]);
 
   const menus: Record<MenuKey, MenuItemDef[]> = {
     File: [
@@ -114,6 +131,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
       },
       { label: 'Export Schematic PNG (2x)...', onClick: props.onExportPng },
       { label: 'Export Schematic SVG...', onClick: props.onExportSvg },
+      {
+        label: 'Export MCU Source Code (.s / .asm)',
+        disabled: !props.hasMcu,
+        onClick: props.onExportSourceCode,
+      },
+      {
+        label: 'Export Full PDF Report...',
+        dividerBefore: true,
+        onClick: props.onExportPdf,
+      },
+      { label: 'Export All Bundle (.zip)...', onClick: props.onExportZip },
     ],
     Edit: [
       { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !props.canUndo, onClick: props.onUndo },
@@ -175,6 +203,20 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
       label: `Place ${p.name}`,
       onClick: () => props.onAddPartAtCenter(p.type),
     })),
+    Learn: [
+      ...GUIDED_LESSONS.map((lesson) => ({
+        label: `${lesson.number}. ${lesson.title}`,
+        checked: props.activeLessonId === lesson.id,
+        onClick: () => props.onStartLesson(lesson.id),
+      })),
+      {
+        label: props.lessonPanelOpen ? 'Hide Lesson Guide Drawer' : 'Show Lesson Guide Drawer',
+        checked: props.lessonPanelOpen,
+        disabled: !props.activeLessonId,
+        dividerBefore: true,
+        onClick: props.onToggleLessonPanel,
+      },
+    ],
     Examples: EXAMPLE_CIRCUITS.map((ex) => ({
       label: ex.name,
       onClick: () => props.onLoadExample(ex.id),
@@ -185,19 +227,75 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
     ],
   };
 
-  const menuOrder: MenuKey[] = ['File', 'Edit', 'View', 'Simulate', 'Parts', 'Examples', 'Help'];
+  const handleMenuTriggerKeyDown = (key: MenuKey, e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const idx = menuOrder.indexOf(key);
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = menuOrder[(idx + 1) % menuOrder.length];
+      triggerRefs.current[next]?.focus();
+      if (openMenu) setOpenMenu(next);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const prev = menuOrder[(idx - 1 + menuOrder.length) % menuOrder.length];
+      triggerRefs.current[prev]?.focus();
+      if (openMenu) setOpenMenu(prev);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setOpenMenu(key);
+      requestAnimationFrame(() => {
+        const first = menuContainerRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+        first?.focus();
+      });
+    }
+  };
+
+  const handleMenuDropdownKeyDown = (key: MenuKey, e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = menuOrder.indexOf(key);
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = menuOrder[(idx + 1) % menuOrder.length];
+      setOpenMenu(next);
+      triggerRefs.current[next]?.focus();
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const prev = menuOrder[(idx - 1 + menuOrder.length) % menuOrder.length];
+      setOpenMenu(prev);
+      triggerRefs.current[prev]?.focus();
+      return;
+    }
+    const items = Array.from(
+      menuContainerRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(currentIdx + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
+  };
 
   return (
     <header
       ref={barRef}
-      className="panel-surface flex h-11 shrink-0 items-center justify-between rounded-full px-3"
+      className="panel-surface flex h-11 shrink-0 items-center justify-between gap-2 rounded-full px-3"
     >
       {/* Left: Brand wordmark + Menus */}
-      <div className="flex items-center gap-1">
-        <span className="mr-2 pl-2 text-[13px] font-semibold tracking-tight text-[#1B1530] whitespace-nowrap">
+      <div className="flex min-w-0 items-center gap-1">
+        <span className="mr-1.5 pl-1.5 text-[13px] font-semibold tracking-tight text-[#1B1530] whitespace-nowrap shrink-0">
           VoltBench
         </span>
-        <span className="mr-2 h-4 w-px bg-[#E4E0F0]" aria-hidden="true" />
+        <span className="mr-1.5 h-4 w-px shrink-0 bg-[#E4E0F0]" aria-hidden="true" />
 
         <nav className="flex items-center gap-0.5" aria-label="Main menu">
           {menuOrder.map((key) => {
@@ -205,13 +303,18 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
             return (
               <div key={key} className="relative">
                 <button
+                  ref={(el) => {
+                    triggerRefs.current[key] = el;
+                  }}
                   type="button"
                   onClick={() => setOpenMenu(isOpen ? null : key)}
                   onMouseEnter={() => {
                     if (openMenu && openMenu !== key) setOpenMenu(key);
                   }}
+                  onKeyDown={(e) => handleMenuTriggerKeyDown(key, e)}
+                  aria-haspopup="menu"
                   aria-expanded={isOpen}
-                  className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#6C3BE8] ${
+                  className={`rounded-full px-2 py-1 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#6C3BE8] ${
                     isOpen
                       ? 'bg-[#EFEAFD] text-[#6C3BE8]'
                       : 'text-[#1B1530] hover:bg-[#F6F5FB]'
@@ -221,8 +324,11 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
                 </button>
                 {isOpen && (
                   <div
+                    ref={menuContainerRef}
                     role="menu"
-                    className="panel-surface thin-scroll absolute left-0 top-9 z-50 max-h-[70vh] min-w-[235px] overflow-y-auto rounded-xl p-1.5"
+                    aria-label={`${key} menu`}
+                    onKeyDown={(e) => handleMenuDropdownKeyDown(key, e)}
+                    className="panel-surface thin-scroll absolute left-0 top-9 z-50 max-h-[70vh] min-w-[260px] overflow-y-auto rounded-xl p-1.5"
                   >
                     {menus[key].map((item, idx) => (
                       <React.Fragment key={`${item.label}-${idx}`}>
@@ -259,14 +365,14 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = (props) => {
           })}
         </nav>
 
-        <span className="ml-2 hidden truncate max-w-[220px] text-[12px] text-[#6E6A85] xl:inline">
+        <span className="ml-1.5 hidden truncate max-w-[180px] text-[12px] text-[#6E6A85] xl:inline">
           · {props.projectName}
           {props.isDirty ? ' *' : ''}
         </span>
       </div>
 
       {/* Right: Icon pill groups */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         {/* Undo / Redo */}
         <div className="flex items-center rounded-full border border-[#E4E0F0] bg-[#F6F5FB] p-0.5">
           <button

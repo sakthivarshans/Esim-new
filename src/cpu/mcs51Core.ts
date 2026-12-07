@@ -5,6 +5,7 @@ import type {
   McuPinTarget,
   McuRegisterEntry,
   McuSnapshot,
+  McuTraceEntry,
 } from './types';
 
 export const MCS51_ROM_SIZE = 4096;
@@ -37,15 +38,23 @@ export class Mcs51Core {
   inIsrLevel = 0; // 0 = normal, 1 = inside ISR
 
   addrToLine: Record<number, number> = {};
+  codeSizeBytes = 0;
   changedRegs = new Set<string>();
   changedRamAddrs = new Set<number>();
   changedSfrAddrs = new Set<number>();
+
+  traceCapacity = 64;
+  private traceSeq = 0;
+  private traceBuf: { seq: number; pc: number; op: number; b1: number; b2: number; len: number; cyc: number }[] = [];
+  private traceWriteIdx = 0;
+  private instFetchCount = 0;
 
   loadProgram(assembled: AssembleResult): void {
     this.rom.fill(0);
     const len = Math.min(this.rom.length, assembled.rom.length);
     this.rom.set(assembled.rom.subarray(0, len));
     this.addrToLine = { ...assembled.addrToLine };
+    this.codeSizeBytes = assembled.codeSizeBytes;
     this.reset();
   }
 
@@ -74,6 +83,9 @@ export class Mcs51Core {
     this.changedRegs.clear();
     this.changedRamAddrs.clear();
     this.changedSfrAddrs.clear();
+    this.traceSeq = 0;
+    this.traceBuf = [];
+    this.traceWriteIdx = 0;
   }
 
   pushUartRx(bytes: number[]): void {
@@ -295,6 +307,7 @@ export class Mcs51Core {
   private fetch8(): number {
     const b = this.pc < MCS51_ROM_SIZE ? this.rom[this.pc] : 0;
     this.pc = (this.pc + 1) & 0x0fff;
+    this.instFetchCount++;
     return b;
   }
 
@@ -451,6 +464,10 @@ export class Mcs51Core {
       };
     }
 
+    const execPc = this.pc & 0x0fff;
+    this.instFetchCount = 0;
+    const b1 = this.rom[(execPc + 1) & 0x0fff];
+    const b2 = this.rom[(execPc + 2) & 0x0fff];
     const op = this.fetch8();
     const cyIn = (this.sfr[0xd0 - 0x80] >> 7) & 1;
     let cyc = 1;
@@ -873,6 +890,24 @@ export class Mcs51Core {
     }
 
     this.cycles += cyc;
+
+    const cap = Math.max(16, this.traceCapacity);
+    const rec = {
+      seq: ++this.traceSeq,
+      pc: execPc,
+      op,
+      b1,
+      b2,
+      len: Math.max(1, this.instFetchCount),
+      cyc,
+    };
+    if (this.traceBuf.length < cap) {
+      this.traceBuf.push(rec);
+    } else {
+      this.traceBuf[this.traceWriteIdx] = rec;
+      this.traceWriteIdx = (this.traceWriteIdx + 1) % cap;
+    }
+
     const woke = this.tickPeripherals(cyc);
 
     return {
@@ -1043,6 +1078,252 @@ export class Mcs51Core {
       ramPreview: this.ram.slice(0, 128),
       sfrOrMmioPreview: sfrEntries,
       changedRamAddrs: Array.from(this.changedRamAddrs),
+      codeSizeBytes: this.codeSizeBytes,
+      trace: this.getTraceEntries(),
     };
   }
+
+  getTraceEntries(): McuTraceEntry[] {
+    const n = this.traceBuf.length;
+    if (n === 0) return [];
+    const out: McuTraceEntry[] = [];
+    const start = n < this.traceCapacity ? 0 : this.traceWriteIdx;
+    for (let i = 0; i < n; i++) {
+      const rec = this.traceBuf[(start + i) % n];
+      out.push(
+        decodeMcs51TraceEntry(
+          rec.seq,
+          rec.pc,
+          rec.op,
+          rec.b1,
+          rec.b2,
+          rec.len,
+          rec.cyc,
+          this.addrToLine[rec.pc] ?? 0
+        )
+      );
+    }
+    return out;
+  }
+}
+
+const SFR_ADDR_TO_NAME: Record<number, string> = Object.fromEntries(
+  Object.entries(MCS51_SFR_MAP).map(([name, addr]) => [addr, name])
+);
+
+function fmtDirect(d: number): string {
+  return SFR_ADDR_TO_NAME[d] ?? `0x${d.toString(16).padStart(2, '0').toUpperCase()}`;
+}
+
+function fmtBit(b: number): string {
+  if (b >= 0x80) {
+    const sfr = b & 0xf8;
+    const bit = b & 7;
+    if (sfr === 0x90) return `P1.${bit}`;
+    if (sfr === 0xd0 && bit === 7) return 'CY';
+    const name = SFR_ADDR_TO_NAME[sfr] ?? `0x${sfr.toString(16).toUpperCase()}`;
+    return `${name}.${bit}`;
+  }
+  return `0x${b.toString(16).padStart(2, '0').toUpperCase()}`;
+}
+
+function fmtHex2(v: number): string {
+  return `0x${(v & 0xff).toString(16).padStart(2, '0').toUpperCase()}`;
+}
+
+function decodeMcs51TraceEntry(
+  seq: number,
+  pc: number,
+  op: number,
+  b1: number,
+  b2: number,
+  len: number,
+  cyc: number,
+  line: number
+): McuTraceEntry {
+  const bytesArr = len === 1 ? [op] : len === 2 ? [op, b1] : [op, b1, b2];
+  const hex = bytesArr.map((x) => x.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+  const rel1 = ((b1 << 24) >> 24);
+  const rel2 = ((b2 << 24) >> 24);
+  const tgt1 = (pc + len + rel1) & 0x0fff;
+  const tgt2 = (pc + len + rel2) & 0x0fff;
+  const tgtStr = (a: number) => `0x${a.toString(16).padStart(4, '0').toUpperCase()}`;
+
+  let mnemonic = `OP 0x${op.toString(16).padStart(2, '0').toUpperCase()}`;
+  let ciscCategory: McuTraceEntry['ciscCategory'] = 'mov';
+  let usesDptr = false;
+  let usesRam = false;
+  let usesSfr = false;
+  let usesBitUnit = false;
+
+  const markDirect = (d: number) => {
+    if (d < 0x80) usesRam = true;
+    else usesSfr = true;
+  };
+
+  if ((op & 0x1f) === 0x01) {
+    mnemonic = `AJMP ${tgtStr((pc & 0xf800) | ((op & 0xe0) << 3) | b1)}`;
+    ciscCategory = 'branch';
+  } else if ((op & 0x1f) === 0x11) {
+    mnemonic = `ACALL ${tgtStr((pc & 0xf800) | ((op & 0xe0) << 3) | b1)}`;
+    ciscCategory = 'stack';
+    usesRam = true;
+  } else if (op >= 0x08 && op <= 0x0f) {
+    mnemonic = `INC R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x18 && op <= 0x1f) {
+    mnemonic = `DEC R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x28 && op <= 0x2f) {
+    mnemonic = `ADD A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x38 && op <= 0x3f) {
+    mnemonic = `ADDC A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x48 && op <= 0x4f) {
+    mnemonic = `ORL A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x58 && op <= 0x5f) {
+    mnemonic = `ANL A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x68 && op <= 0x6f) {
+    mnemonic = `XRL A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0x78 && op <= 0x7f) {
+    mnemonic = `MOV R${op & 7}, #${fmtHex2(b1)}`;
+    ciscCategory = 'mov';
+    usesRam = true;
+  } else if (op >= 0x88 && op <= 0x8f) {
+    mnemonic = `MOV ${fmtDirect(b1)}, R${op & 7}`;
+    ciscCategory = 'mov';
+    usesRam = true;
+    markDirect(b1);
+  } else if (op >= 0x98 && op <= 0x9f) {
+    mnemonic = `SUBB A, R${op & 7}`;
+    ciscCategory = 'alu';
+    usesRam = true;
+  } else if (op >= 0xa8 && op <= 0xaf) {
+    mnemonic = `MOV R${op & 7}, ${fmtDirect(b1)}`;
+    ciscCategory = 'mov';
+    usesRam = true;
+    markDirect(b1);
+  } else if (op >= 0xb8 && op <= 0xbf) {
+    mnemonic = `CJNE R${op & 7}, #${fmtHex2(b1)}, ${tgtStr(tgt2)}`;
+    ciscCategory = 'branch';
+    usesRam = true;
+  } else if (op >= 0xc8 && op <= 0xcf) {
+    mnemonic = `XCH A, R${op & 7}`;
+    ciscCategory = 'mov';
+    usesRam = true;
+  } else if (op >= 0xd8 && op <= 0xdf) {
+    mnemonic = `DJNZ R${op & 7}, ${tgtStr(tgt1)}`;
+    ciscCategory = 'branch';
+    usesRam = true;
+  } else if (op >= 0xe8 && op <= 0xef) {
+    mnemonic = `MOV A, R${op & 7}`;
+    ciscCategory = 'mov';
+    usesRam = true;
+  } else if (op >= 0xf8 && op <= 0xff) {
+    mnemonic = `MOV R${op & 7}, A`;
+    ciscCategory = 'mov';
+    usesRam = true;
+  } else {
+    switch (op) {
+      case 0x00: mnemonic = 'NOP'; ciscCategory = 'nop'; break;
+      case 0x02: mnemonic = `LJMP ${tgtStr((b1 << 8) | b2)}`; ciscCategory = 'branch'; break;
+      case 0x12: mnemonic = `LCALL ${tgtStr((b1 << 8) | b2)}`; ciscCategory = 'stack'; usesRam = true; break;
+      case 0x22: mnemonic = 'RET'; ciscCategory = 'stack'; usesRam = true; break;
+      case 0x32: mnemonic = 'RETI'; ciscCategory = 'stack'; usesRam = true; break;
+      case 0x03: mnemonic = 'RR A'; ciscCategory = 'alu'; break;
+      case 0x13: mnemonic = 'RRC A'; ciscCategory = 'alu'; usesBitUnit = true; break;
+      case 0x23: mnemonic = 'RL A'; ciscCategory = 'alu'; break;
+      case 0x33: mnemonic = 'RLC A'; ciscCategory = 'alu'; usesBitUnit = true; break;
+      case 0x04: mnemonic = 'INC A'; ciscCategory = 'alu'; break;
+      case 0x14: mnemonic = 'DEC A'; ciscCategory = 'alu'; break;
+      case 0x05: mnemonic = `INC ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x15: mnemonic = `DEC ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x06: case 0x07: mnemonic = `INC @R${op & 1}`; ciscCategory = 'alu'; usesRam = true; break;
+      case 0x16: case 0x17: mnemonic = `DEC @R${op & 1}`; ciscCategory = 'alu'; usesRam = true; break;
+      case 0x10: mnemonic = `JBC ${fmtBit(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0x20: mnemonic = `JB ${fmtBit(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0x30: mnemonic = `JNB ${fmtBit(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0x40: mnemonic = `JC ${tgtStr(tgt1)}`; ciscCategory = 'branch'; usesBitUnit = true; break;
+      case 0x50: mnemonic = `JNC ${tgtStr(tgt1)}`; ciscCategory = 'branch'; usesBitUnit = true; break;
+      case 0x60: mnemonic = `JZ ${tgtStr(tgt1)}`; ciscCategory = 'branch'; break;
+      case 0x70: mnemonic = `JNZ ${tgtStr(tgt1)}`; ciscCategory = 'branch'; break;
+      case 0x80: mnemonic = `SJMP ${tgtStr(tgt1)}`; ciscCategory = 'branch'; break;
+      case 0x24: mnemonic = `ADD A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x25: mnemonic = `ADD A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x34: mnemonic = `ADDC A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x35: mnemonic = `ADDC A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x42: mnemonic = `ORL ${fmtDirect(b1)}, A`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x43: mnemonic = `ORL ${fmtDirect(b1)}, #${fmtHex2(b2)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x44: mnemonic = `ORL A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x45: mnemonic = `ORL A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x52: mnemonic = `ANL ${fmtDirect(b1)}, A`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x53: mnemonic = `ANL ${fmtDirect(b1)}, #${fmtHex2(b2)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x54: mnemonic = `ANL A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x55: mnemonic = `ANL A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x62: mnemonic = `XRL ${fmtDirect(b1)}, A`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x63: mnemonic = `XRL ${fmtDirect(b1)}, #${fmtHex2(b2)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x64: mnemonic = `XRL A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x65: mnemonic = `XRL A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      case 0x74: mnemonic = `MOV A, #${fmtHex2(b1)}`; ciscCategory = 'mov'; break;
+      case 0x75: mnemonic = `MOV ${fmtDirect(b1)}, #${fmtHex2(b2)}`; ciscCategory = 'mov'; markDirect(b1); break;
+      case 0x83: mnemonic = 'MOVC A, @A+PC'; ciscCategory = 'mov'; break;
+      case 0x93: mnemonic = 'MOVC A, @A+DPTR'; ciscCategory = 'mov'; usesDptr = true; break;
+      case 0x84: mnemonic = 'DIV AB'; ciscCategory = 'muldiv'; break;
+      case 0xa4: mnemonic = 'MUL AB'; ciscCategory = 'muldiv'; break;
+      case 0x85: mnemonic = `MOV ${fmtDirect(b2)}, ${fmtDirect(b1)}`; ciscCategory = 'mov'; markDirect(b1); markDirect(b2); break;
+      case 0x90: mnemonic = `MOV DPTR, #0x${((b1 << 8) | b2).toString(16).padStart(4, '0').toUpperCase()}`; ciscCategory = 'mov'; usesDptr = true; break;
+      case 0xa3: mnemonic = 'INC DPTR'; ciscCategory = 'alu'; usesDptr = true; break;
+      case 0xb2: mnemonic = `CPL ${fmtBit(b1)}`; ciscCategory = 'bit'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0xc2: mnemonic = `CLR ${fmtBit(b1)}`; ciscCategory = 'bit'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0xd2: mnemonic = `SETB ${fmtBit(b1)}`; ciscCategory = 'bit'; usesBitUnit = true; usesSfr = b1 >= 0x80; break;
+      case 0xc3: mnemonic = 'CLR C'; ciscCategory = 'bit'; usesBitUnit = true; break;
+      case 0xd3: mnemonic = 'SETB C'; ciscCategory = 'bit'; usesBitUnit = true; break;
+      case 0xb3: mnemonic = 'CPL C'; ciscCategory = 'bit'; usesBitUnit = true; break;
+      case 0xb4: mnemonic = `CJNE A, #${fmtHex2(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; break;
+      case 0xb5: mnemonic = `CJNE A, ${fmtDirect(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; markDirect(b1); break;
+      case 0xc0: mnemonic = `PUSH ${fmtDirect(b1)}`; ciscCategory = 'stack'; usesRam = true; markDirect(b1); break;
+      case 0xd0: mnemonic = `POP ${fmtDirect(b1)}`; ciscCategory = 'stack'; usesRam = true; markDirect(b1); break;
+      case 0xc4: mnemonic = 'SWAP A'; ciscCategory = 'alu'; break;
+      case 0xd4: mnemonic = 'DA A'; ciscCategory = 'alu'; break;
+      case 0xd5: mnemonic = `DJNZ ${fmtDirect(b1)}, ${tgtStr(tgt2)}`; ciscCategory = 'branch'; markDirect(b1); break;
+      case 0xe4: mnemonic = 'CLR A'; ciscCategory = 'alu'; break;
+      case 0xf4: mnemonic = 'CPL A'; ciscCategory = 'alu'; break;
+      case 0xe5: mnemonic = `MOV A, ${fmtDirect(b1)}`; ciscCategory = 'mov'; markDirect(b1); break;
+      case 0xf5: mnemonic = `MOV ${fmtDirect(b1)}, A`; ciscCategory = 'mov'; markDirect(b1); break;
+      case 0x94: mnemonic = `SUBB A, #${fmtHex2(b1)}`; ciscCategory = 'alu'; break;
+      case 0x95: mnemonic = `SUBB A, ${fmtDirect(b1)}`; ciscCategory = 'alu'; markDirect(b1); break;
+      default:
+        if (op === 0x92 || op === 0xa2 || op === 0x72 || op === 0x82 || op === 0xa0 || op === 0xb0) {
+          ciscCategory = 'bit';
+          usesBitUnit = true;
+        }
+        break;
+    }
+  }
+
+  return {
+    seq,
+    pc,
+    line,
+    hex,
+    mnemonic,
+    bytes: len,
+    baseCycles: cyc,
+    ciscCategory,
+    usesDptr,
+    usesRam,
+    usesSfr,
+    usesBitUnit,
+  };
 }

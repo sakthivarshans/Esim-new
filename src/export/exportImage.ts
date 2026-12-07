@@ -8,6 +8,7 @@ export interface ExportImageOptions {
   projectName: string;
   studentName: string;
   svgViewportElement: SVGSVGElement | null;
+  dateStr?: string;
   overlays?: {
     voltage: boolean;
     current: boolean;
@@ -26,7 +27,7 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function computeSchematicBounds(schematic: CircuitSchematic): {
+export function computeSchematicBounds(schematic: CircuitSchematic): {
   minX: number;
   minY: number;
   maxX: number;
@@ -73,6 +74,52 @@ function computeSchematicBounds(schematic: CircuitSchematic): {
   };
 }
 
+function renderFallbackSchematicInner(schematic: CircuitSchematic): string {
+  if (schematic.components.length === 0 && schematic.wires.length === 0) {
+    return `<g>
+      <text x="300" y="195" text-anchor="middle" font-size="15" font-weight="600" fill="#6E6A85">Empty Schematic</text>
+      <text x="300" y="218" text-anchor="middle" font-size="11" fill="#6E6A85">No components or wires placed.</text>
+    </g>`;
+  }
+
+  const wirePaths = schematic.wires
+    .map((w) => {
+      if (w.points.length < 2) return '';
+      const d = w.points
+        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+        .join(' ');
+      return `<path d="${d}" fill="none" stroke="#1FA971" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`;
+    })
+    .join('\n');
+
+  const compNodes = schematic.components
+    .map((c) => {
+      const def = PARTS_BY_TYPE[c.type];
+      const pins = def
+        ? def.pins
+            .map((p) => {
+              const wp = getPinWorldPos(c, p);
+              return `<line x1="${c.x}" y1="${c.y}" x2="${wp.x}" y2="${wp.y}" stroke="#6E6A85" stroke-width="1.2" />
+                      <circle cx="${wp.x}" cy="${wp.y}" r="2.5" fill="#1B1530" />`;
+            })
+            .join('')
+        : '';
+      const isMcu = c.type === 'rv32i_mcu' || c.type === 'mcs51_mcu';
+      const w = isMcu ? 96 : 52;
+      const h = isMcu ? 110 : 28;
+      const stroke = c.failed ? '#E5484D' : '#1B1530';
+      const fill = c.failed ? '#FDF2F2' : '#FFFFFF';
+      return `<g>
+        ${pins}
+        <rect x="${c.x - w / 2}" y="${c.y - h / 2}" width="${w}" height="${h}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1.6" />
+        <text x="${c.x}" y="${c.y + 4}" text-anchor="middle" font-size="10" font-weight="600" fill="${stroke}">${escapeXml(c.ref)}</text>
+      </g>`;
+    })
+    .join('\n');
+
+  return `<g>${wirePaths}${compNodes}</g>`;
+}
+
 /**
  * Builds a standalone SVG string with crisp styling, active overlays, and a bottom engineering title strip.
  */
@@ -92,22 +139,26 @@ export function buildExportSvgString(opts: ExportImageOptions): {
   const totalH = contentH + pad * 2 + legendH + stripH;
 
   let innerMarkup = '';
-  if (svgViewportElement) {
+  if (svgViewportElement && typeof XMLSerializer !== 'undefined') {
     const contentLayer = svgViewportElement.querySelector('[data-export-layer="true"]');
     if (contentLayer) {
       const clone = contentLayer.cloneNode(true) as SVGGElement;
       clone.removeAttribute('transform');
-      // Remove transient selection/hover overlays if marked
       clone.querySelectorAll('[data-no-export="true"]').forEach((el) => el.remove());
       innerMarkup = new XMLSerializer().serializeToString(clone);
     }
   }
+  if (!innerMarkup) {
+    innerMarkup = renderFallbackSchematicInner(schematic);
+  }
 
-  const dateStr = new Date().toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  const dateStr =
+    opts.dateStr ??
+    new Date().toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
 
   const titleText = escapeXml(projectName.trim() || schematic.name || 'Untitled Circuit');
   const studentText = escapeXml(studentName.trim() || 'Student');
@@ -159,9 +210,13 @@ export function exportCircuitSvg(opts: ExportImageOptions): void {
   triggerBlobDownload(blob, `${sanitizeFilename(opts.projectName || opts.schematic.name)}.svg`);
 }
 
-export async function exportCircuitPng(opts: ExportImageOptions): Promise<void> {
+export async function buildExportPngBlob(opts: ExportImageOptions): Promise<{
+  blob: Blob;
+  width: number;
+  height: number;
+}> {
   const { svgString, width, height } = buildExportSvgString(opts);
-  const scale = 2; // 2x crisp PNG
+  const scale = 2;
   const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(svgBlob);
 
@@ -190,11 +245,25 @@ export async function exportCircuitPng(opts: ExportImageOptions): Promise<void> 
       }, 'image/png');
     });
 
-    triggerBlobDownload(
-      pngBlob,
-      `${sanitizeFilename(opts.projectName || opts.schematic.name)}_2x.png`
-    );
+    return { blob: pngBlob, width, height };
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+export async function exportCircuitPng(opts: ExportImageOptions): Promise<void> {
+  const { blob } = await buildExportPngBlob(opts);
+  triggerBlobDownload(
+    blob,
+    `${sanitizeFilename(opts.projectName || opts.schematic.name)}_2x.png`
+  );
+}
+
+export async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('Failed to convert blob to Data URL'));
+    reader.readAsDataURL(blob);
+  });
 }

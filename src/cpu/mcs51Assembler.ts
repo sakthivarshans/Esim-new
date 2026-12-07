@@ -437,6 +437,7 @@ export function assembleMcs51(source: string): AssembleResult {
   const listing: ListingLine[] = [];
   const lineToAddr: Record<number, number> = {};
   const addrToLine: Record<number, number> = {};
+  let codeSizeBytes = 0;
 
   // Pass 2
   for (const st of stmts) {
@@ -752,6 +753,7 @@ export function assembleMcs51(source: string): AssembleResult {
     }
 
     if (bytes.length > 0) {
+      codeSizeBytes += bytes.length;
       listing.push({
         line: lineNum,
         address,
@@ -765,6 +767,7 @@ export function assembleMcs51(source: string): AssembleResult {
     ok: errors.length === 0,
     arch: 'mcs51',
     rom: rom.slice(0, Math.max(pc, 256)),
+    codeSizeBytes,
     errors,
     listing,
     lineToAddr,

@@ -8,6 +8,7 @@ import {
   evalFunctionGenVoltage,
   getCompNet,
   type McuDcOverride,
+  type NetGraph,
   R_AMMETER,
   R_BENCH_SENSE,
   R_FUSE_INTACT,
@@ -15,7 +16,7 @@ import {
   R_VOLTMETER,
   runPreChecks,
   solveDC,
-  solveLinearSystem,
+  solveLinearSystemInPlace,
 } from './dcSolver';
 import {
   buildTransistorDetail,
@@ -38,6 +39,7 @@ import { stepThermalModel } from './thermalModel';
 import type {
   CircuitSchematic,
   ComponentInstance,
+  DiagnosticMessage,
   FailureModeSetting,
   LedColor,
   LogicFamily,
@@ -50,6 +52,7 @@ import type {
   SolverResult,
   ThermalPartState,
   TransistorRegion,
+  WireInstance,
 } from './types';
 
 export interface McuRuntimeState {
@@ -84,6 +87,11 @@ export interface TransientState {
   prevNetVoltages: Record<number, number>;
   diodeIntVoltages: Record<string, number>;
   mcuStates: Record<string, McuRuntimeState>;
+  cachedTopoKey?: string;
+  cachedGraph?: NetGraph;
+  cachedPreKey?: string;
+  cachedPreDiags?: DiagnosticMessage[];
+  cachedWireById?: Map<string, WireInstance>;
 }
 
 let mcuEventSeq = 1;
@@ -397,14 +405,15 @@ function getProbeVoltage(
   schematic: CircuitSchematic,
   pinVoltages: Record<string, number>,
   nets: SolverResult['nets'],
-  pinNetIds: Record<string, number>
+  pinNetIds: Record<string, number>,
+  wireById?: Map<string, WireInstance>
 ): number {
   if (target.componentId && target.pinId) {
     const v = pinVoltages[`${target.componentId}.${target.pinId}`];
     if (v !== undefined) return v;
   }
   if (target.wireId) {
-    const wire = schematic.wires.find((w) => w.id === target.wireId);
+    const wire = wireById ? wireById.get(target.wireId) : schematic.wires.find((w) => w.id === target.wireId);
     if (wire) {
       if (wire.from) {
         const v = pinVoltages[`${wire.from.componentId}.${wire.from.pinId}`];
@@ -416,6 +425,7 @@ function getProbeVoltage(
       }
       for (const c of schematic.components) {
         const def = PARTS_BY_TYPE[c.type];
+        if (!def) continue;
         for (const p of def.pins) {
           const k = `${c.id}.${p.id}`;
           const nid = pinNetIds[k];
@@ -430,6 +440,38 @@ function getProbeVoltage(
   return NaN;
 }
 
+function computeSolverTopoKey(s: CircuitSchematic): string {
+  let key = `${s.components.length}|${s.wires.length}|`;
+  for (let i = 0; i < s.components.length; i++) {
+    const c = s.components[i];
+    key += `${c.id}:${c.type}:${c.x},${c.y}:${c.rotation}:${c.flipX ? 1 : 0}${c.flipY ? 1 : 0};`;
+  }
+  key += '|';
+  for (let i = 0; i < s.wires.length; i++) {
+    const w = s.wires[i];
+    key += `${w.id}:${w.from?.componentId ?? ''}.${w.from?.pinId ?? ''}->${w.to?.componentId ?? ''}.${w.to?.pinId ?? ''}:`;
+    for (let j = 0; j < w.points.length; j++) {
+      key += `${w.points[j].x},${w.points[j].y};`;
+    }
+  }
+  return key;
+}
+
+function computeSolverPreKey(topoKey: string, s: CircuitSchematic): string {
+  let stateBits = '';
+  for (let i = 0; i < s.components.length; i++) {
+    const c = s.components[i];
+    const closed = c.props.closed === true ? 1 : 0;
+    const enabled = c.props.enabled === false ? 0 : 1;
+    const failed = c.failed ? 1 : 0;
+    const rInt = c.type === 'battery' ? Number(c.props.internalResistance ?? 0.1) <= 1e-9 ? 'I' : 'R' : '';
+    const rOut = c.type === 'function_gen' ? Number(c.props.outputImpedance ?? 0.1) <= 1e-9 ? 'I' : 'R' : '';
+    const gType = c.type === 'logic_gate' ? String(c.props.gateType ?? 'AND') : '';
+    stateBits += `${failed}${closed}${enabled}${rInt}${rOut}${gType},`;
+  }
+  return `${topoKey}#${stateBits}`;
+}
+
 export function stepTransient(
   schematic: CircuitSchematic,
   state: TransientState,
@@ -438,8 +480,25 @@ export function stepTransient(
   forcedMaxDt?: number
 ): TransientStepResult {
   const t0 = performance.now();
-  const graph = buildNetGraph(schematic);
-  const preDiags = runPreChecks(schematic, graph, true);
+  const topoKey = computeSolverTopoKey(schematic);
+  let graph: NetGraph;
+  if (state.cachedTopoKey === topoKey && state.cachedGraph) {
+    graph = state.cachedGraph;
+  } else {
+    graph = buildNetGraph(schematic);
+    state.cachedTopoKey = topoKey;
+    state.cachedGraph = graph;
+    state.cachedWireById = new Map(schematic.wires.map((w) => [w.id, w]));
+  }
+  const preKey = computeSolverPreKey(topoKey, schematic);
+  let preDiags: DiagnosticMessage[];
+  if (state.cachedPreKey === preKey && state.cachedPreDiags) {
+    preDiags = state.cachedPreDiags;
+  } else {
+    preDiags = runPreChecks(schematic, graph, true);
+    state.cachedPreKey = preKey;
+    state.cachedPreDiags = preDiags;
+  }
   const hasFatal = preDiags.some((d) => d.severity === 'error');
 
   if (schematic.components.length === 0 || hasFatal) {
@@ -466,6 +525,7 @@ export function stepTransient(
 
   const activeComps = schematic.components.filter((comp) => {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) return false;
     return def.pins.some((p) => graph.pinByKey.get(`${comp.id}.${p.id}`)?.wired);
   });
 
@@ -677,6 +737,7 @@ export function stepTransient(
       }
     }
 
+    const xSol = new Float64Array(size);
     const MAX_ITERS = 110;
     let iter = 0;
     let converged = false;
@@ -1165,7 +1226,7 @@ export function stepTransient(
         }
       }
 
-      const sol = solveLinearSystem(A, rhs, size);
+      const sol = solveLinearSystemInPlace(A, rhs, size, xSol);
       if (sol.singularRow !== undefined) {
         return {
           x: sol.x,
@@ -1181,10 +1242,22 @@ export function stepTransient(
 
       let maxDiff = 0;
       for (let i = 0; i < size; i++) {
-        const diff = Math.abs(sol.x[i] - xPrev[i]);
+        if (!Number.isFinite(xSol[i])) {
+          return {
+            x: xPrev,
+            vSourceBranchIdx,
+            capEqMap,
+            indEqMap,
+            motorEqMap,
+            iterations: iter,
+            converged: false,
+            singularRow: undefined as number | undefined,
+          };
+        }
+        const diff = Math.abs(xSol[i] - xPrev[i]);
         if (diff > maxDiff) maxDiff = diff;
       }
-      xPrev.set(sol.x);
+      xPrev.set(xSol);
 
       if (iter > 1 && !hadPnjLim && maxDiff < 1e-7) {
         converged = true;
@@ -1447,6 +1520,7 @@ export function stepTransient(
 
   for (const comp of schematic.components) {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) continue;
     const isActive = activeComps.some((c) => c.id === comp.id);
     const termV: Record<string, number> = {};
     for (const p of def.pins) {
@@ -2193,7 +2267,8 @@ export function stepTransient(
         schematic,
         pinVoltages,
         graph.nets,
-        graph.pinNetIds
+        graph.pinNetIds,
+        state.cachedWireById
       );
     }
   }

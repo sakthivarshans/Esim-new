@@ -28,7 +28,7 @@ interface InspectorPanelProps {
   onDeleteSelected: () => void;
   onSelectComponent: (compId: string) => void;
   onSetWireProbe?: (wireId: string, channel?: ScopeChannelId) => void;
-  onOpenMcuDockTab?: (tab: 'code' | 'registers' | 'uart') => void;
+  onOpenMcuDockTab?: (tab: 'code' | 'registers' | 'uart' | 'architecture') => void;
 }
 
 function getStatusTone(state: OperatingState): { text: string; bg: string; border: string } {
@@ -148,7 +148,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const thermal = thermalStates[singleComp.id];
     const opState: OperatingState = singleComp.failed
       ? 'FAILED'
-      : tel?.operatingState ?? 'OK';
+      : tel?.operatingState ?? 'OFF';
     const tone = getStatusTone(opState);
 
     const ratingItems: { label: string; value: string }[] = [];
@@ -464,27 +464,34 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </span>
                   </div>
                   {onOpenMcuDockTab && (
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-4 gap-1">
                       <button
                         type="button"
                         onClick={() => onOpenMcuDockTab('code')}
-                        className="rounded-md border border-[#6C3BE8]/30 bg-[#EFEAFD] px-1.5 py-1 text-[10px] font-semibold text-[#6C3BE8] hover:bg-[#E5DCFC]"
+                        className="rounded-md border border-[#6C3BE8]/30 bg-[#EFEAFD] px-1 py-1 text-[10px] font-semibold text-[#6C3BE8] hover:bg-[#E5DCFC]"
                       >
                         Code
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenMcuDockTab('registers')}
-                        className="rounded-md border border-[#E4E0F0] bg-[#F6F5FB] px-1.5 py-1 text-[10px] font-semibold text-[#1B1530] hover:border-[#6C3BE8] hover:text-[#6C3BE8]"
+                        className="rounded-md border border-[#E4E0F0] bg-[#F6F5FB] px-1 py-1 text-[10px] font-semibold text-[#1B1530] hover:border-[#6C3BE8] hover:text-[#6C3BE8]"
                       >
-                        Registers
+                        Regs
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenMcuDockTab('uart')}
-                        className="rounded-md border border-[#E4E0F0] bg-[#F6F5FB] px-1.5 py-1 text-[10px] font-semibold text-[#1B1530] hover:border-[#6C3BE8] hover:text-[#6C3BE8]"
+                        className="rounded-md border border-[#E4E0F0] bg-[#F6F5FB] px-1 py-1 text-[10px] font-semibold text-[#1B1530] hover:border-[#6C3BE8] hover:text-[#6C3BE8]"
                       >
                         UART
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenMcuDockTab('architecture')}
+                        className="rounded-md border border-[#E4E0F0] bg-[#F6F5FB] px-1 py-1 text-[10px] font-semibold text-[#1B1530] hover:border-[#6C3BE8] hover:text-[#6C3BE8]"
+                      >
+                        Arch
                       </button>
                     </div>
                   )}

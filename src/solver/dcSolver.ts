@@ -329,6 +329,7 @@ export function describeNet(graph: NetGraph, netId: number): string {
 export function getConductingEdges(comp: ComponentInstance, isTransient: boolean): [string, string][] {
   if (comp.failed) {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) return [];
     if (def.ratings.failureBehavior === 'open') return [];
     if (def.ratings.failureBehavior === 'short') {
       if (comp.type === 'capacitor') return [['a', 'b']];
@@ -458,6 +459,7 @@ export function runPreChecks(
 
   for (const comp of schematic.components) {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) continue;
     let wiredCount = 0;
     for (const p of def.pins) {
       const pe = graph.pinByKey.get(`${comp.id}.${p.id}`);
@@ -615,6 +617,7 @@ export function runPreChecks(
     const wiredCount = compWiredPinCount.get(comp.id) ?? 0;
     if (wiredCount === 0) continue;
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) continue;
     for (const p of def.pins) {
       if (!p.required) continue;
       const pe = graph.pinByKey.get(`${comp.id}.${p.id}`);
@@ -632,13 +635,13 @@ export function runPreChecks(
   return diagnostics;
 }
 
-export function solveLinearSystem(
-  A: Float64Array,
-  b: Float64Array,
-  size: number
+export function solveLinearSystemInPlace(
+  M: Float64Array,
+  rhs: Float64Array,
+  size: number,
+  xOut?: Float64Array
 ): { x: Float64Array; singularRow?: number } {
-  const M = new Float64Array(A);
-  const rhs = new Float64Array(b);
+  const x = xOut && xOut.length === size ? xOut : new Float64Array(size);
 
   for (let col = 0; col < size; col++) {
     let pivotRow = col;
@@ -652,41 +655,54 @@ export function solveLinearSystem(
     }
 
     if (maxVal < 1e-14) {
-      return { x: new Float64Array(size), singularRow: col };
+      x.fill(0);
+      return { x, singularRow: col };
     }
 
+    const colOff = col * size;
     if (pivotRow !== col) {
+      const pivOff = pivotRow * size;
       for (let k = col; k < size; k++) {
-        const tmp = M[col * size + k];
-        M[col * size + k] = M[pivotRow * size + k];
-        M[pivotRow * size + k] = tmp;
+        const tmp = M[colOff + k];
+        M[colOff + k] = M[pivOff + k];
+        M[pivOff + k] = tmp;
       }
       const tmpR = rhs[col];
       rhs[col] = rhs[pivotRow];
       rhs[pivotRow] = tmpR;
     }
 
-    const pivot = M[col * size + col];
+    const pivot = M[colOff + col];
+    const rhsCol = rhs[col];
     for (let row = col + 1; row < size; row++) {
-      const factor = M[row * size + col] / pivot;
+      const rowOff = row * size;
+      const factor = M[rowOff + col] / pivot;
       if (factor === 0) continue;
-      M[row * size + col] = 0;
+      M[rowOff + col] = 0;
       for (let k = col + 1; k < size; k++) {
-        M[row * size + k] -= factor * M[col * size + k];
+        M[rowOff + k] -= factor * M[colOff + k];
       }
-      rhs[row] -= factor * rhs[col];
+      rhs[row] -= factor * rhsCol;
     }
   }
 
-  const x = new Float64Array(size);
   for (let row = size - 1; row >= 0; row--) {
+    const rowOff = row * size;
     let sum = rhs[row];
     for (let col = row + 1; col < size; col++) {
-      sum -= M[row * size + col] * x[col];
+      sum -= M[rowOff + col] * x[col];
     }
-    x[row] = sum / M[row * size + row];
+    x[row] = sum / M[rowOff + row];
   }
   return { x };
+}
+
+export function solveLinearSystem(
+  A: Float64Array,
+  b: Float64Array,
+  size: number
+): { x: Float64Array; singularRow?: number } {
+  return solveLinearSystemInPlace(new Float64Array(A), new Float64Array(b), size);
 }
 
 function isDiodeLike(type: ComponentInstance['type']): boolean {
@@ -741,6 +757,7 @@ export function solveDC(
 
   const activeComps = schematic.components.filter((comp) => {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) return false;
     return def.pins.some((p) => graph.pinByKey.get(`${comp.id}.${p.id}`)?.wired);
   });
 
@@ -897,6 +914,7 @@ export function solveDC(
       }
     }
 
+    const xSol = new Float64Array(size);
     const MAX_ITERS = 120;
     let iter = 0;
     let converged = false;
@@ -1337,7 +1355,7 @@ export function solveDC(
         }
       }
 
-      const sol = solveLinearSystem(A, rhs, size);
+      const sol = solveLinearSystemInPlace(A, rhs, size, xSol);
       if (sol.singularRow !== undefined) {
         return {
           x: sol.x,
@@ -1351,10 +1369,19 @@ export function solveDC(
 
       let maxDiff = 0;
       for (let i = 0; i < size; i++) {
-        const diff = Math.abs(sol.x[i] - xPrev[i]);
+        if (!Number.isFinite(xSol[i])) {
+          return {
+            x: xPrev,
+            vSourceBranchIdx,
+            totalSize: size,
+            iterations: iter,
+            converged: false,
+          };
+        }
+        const diff = Math.abs(xSol[i] - xPrev[i]);
         if (diff > maxDiff) maxDiff = diff;
       }
-      xPrev.set(sol.x);
+      xPrev.set(xSol);
 
       if (iter > 1 && !hadPnjLim && maxDiff < 1e-7) {
         converged = true;
@@ -1567,6 +1594,7 @@ export function solveDC(
 
   for (const comp of schematic.components) {
     const def = PARTS_BY_TYPE[comp.type];
+    if (!def) continue;
     const isActive = activeComps.some((c) => c.id === comp.id);
     const termV: Record<string, number> = {};
     for (const p of def.pins) {

@@ -474,7 +474,11 @@ export const LogicAnalyzerPanel: React.FC<LogicAnalyzerPanelProps> = ({
 
           <button
             type="button"
-            onClick={onClearScope}
+            onClick={() => {
+              setFrozenData(null);
+              setHold(false);
+              onClearScope();
+            }}
             className="flex items-center gap-1 rounded-md border border-[#E4E0F0] bg-white px-2 py-0.5 text-[11px] text-[#6E6A85] hover:bg-[#F6F5FB] hover:text-[#1B1530]"
             title="Clear captured waveform buffer"
           >

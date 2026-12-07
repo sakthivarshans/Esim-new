@@ -1,3 +1,4 @@
+import { COMPARISON_TASK } from './architectureModel';
 import type { McuArch } from './types';
 
 export interface McuProgramPreset {
@@ -119,6 +120,14 @@ loop:
         j       loop
 `,
   },
+  {
+    id: 'rv32i_compare_sum_gpio',
+    arch: 'rv32i',
+    name: 'Compare: Sum 1..10 + GPIO Loop',
+    description: 'Stage 5 benchmark task: sums 1..10 into RAM[0x20000000], toggles P0 six times, and halts via EBREAK.',
+    pinGuide: 'Wire VCC -> 5V, GND -> GND, P0 -> 330 Ω -> LED -> GND.',
+    source: COMPARISON_TASK.rv32iSource,
+  },
 ];
 
 export const MCS51_PROGRAMS: McuProgramPreset[] = [
@@ -213,6 +222,14 @@ LOOP:
         SJMP LOOP
         END
 `,
+  },
+  {
+    id: 'mcs51_compare_sum_gpio',
+    arch: 'mcs51',
+    name: 'Compare: Sum 1..10 + GPIO Loop',
+    description: 'Stage 5 benchmark task: sums 1..10 into IRAM 0x30, toggles P1.0 six times, and enters IDL sleep.',
+    pinGuide: 'Wire VCC -> 5V, GND -> GND, P0 (P1.0) -> 330 Ω -> LED -> GND.',
+    source: COMPARISON_TASK.mcs51Source,
   },
 ];
 

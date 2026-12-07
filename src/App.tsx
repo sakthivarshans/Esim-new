@@ -3,6 +3,7 @@ import { BottomDock, BottomDockTab } from './components/BottomDock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportTitleModal } from './components/ExportTitleModal';
 import { InspectorPanel } from './components/InspectorPanel';
+import { LessonPanel } from './components/LessonPanel';
 import { McuReferenceModal } from './components/McuReferenceModal';
 import { PartsPalette } from './components/PartsPalette';
 import { CanvasOverlays, SchematicCanvas } from './components/SchematicCanvas';
@@ -10,11 +11,27 @@ import { ScopeBufferData } from './components/ScopePanel';
 import { SelfTestModal } from './components/SelfTestModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TopMenuBar } from './components/TopMenuBar';
+import { GUIDED_LESSONS, LessonMilestones } from './lessons/lessonsCatalog';
 import { assembleMcs51 } from './cpu/mcs51Assembler';
 import { assembleRv32i } from './cpu/rv32iAssembler';
 import type { AssembleResult, McuArch, McuSnapshot } from './cpu/types';
-import { exportCircuitPng, exportCircuitSvg } from './export/exportImage';
-import { downloadProjectJson, readAndValidateProjectFile } from './export/exportProject';
+import {
+  blobToDataUrl,
+  buildExportPngBlob,
+  exportCircuitPng,
+  exportCircuitSvg,
+} from './export/exportImage';
+import {
+  DASHBOARD_WIDGET_DEFS,
+  DashboardWidgetId,
+} from './export/dashboardCapture';
+import { exportPdfReport } from './export/exportPdfReport';
+import {
+  downloadProjectJson,
+  exportAllMcuSourceCode,
+  readAndValidateProjectFile,
+} from './export/exportProject';
+import { exportAllZipBundle } from './export/exportZip';
 import { getPinWorldPos, solveDC } from './solver/dcSolver';
 import { PARTS_BY_TYPE } from './solver/partsCatalog';
 import { createBlankCircuit, createStarterCircuit, EXAMPLE_CIRCUITS } from './solver/sampleCircuits';
@@ -130,9 +147,25 @@ export default function App() {
   const [pan, setPan] = useState({ x: 80, y: 60 });
 
   const [selfTestResults, setSelfTestResults] = useState<SelfTestCaseResult[] | null>(null);
-  const [exportModalFormat, setExportModalFormat] = useState<'png' | 'svg' | null>(null);
+  const [exportModalFormat, setExportModalFormat] = useState<'png' | 'svg' | 'pdf' | 'zip' | null>(null);
+  const [enabledWidgets, setEnabledWidgets] = useState<DashboardWidgetId[]>(() =>
+    DASHBOARD_WIDGET_DEFS.filter((w) => w.defaultEnabled).map((w) => w.id)
+  );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
+  const [lessonPanelOpen, setLessonPanelOpen] = useState(false);
+  const [completedLessonStepIds, setCompletedLessonStepIds] = useState<Set<string>>(new Set());
+  const [lessonMilestones, setLessonMilestones] = useState<LessonMilestones>({
+    assembledMcu: false,
+    steppedMcu: false,
+    visitedArchitecture: false,
+    toggledWidget: false,
+    exportedCount: 0,
+    sawOverloadOrFailure: false,
+  });
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -264,6 +297,7 @@ export default function App() {
         setEvents((prev) => [...newEvents.slice().reverse(), ...prev].slice(0, 300));
       }
       if (newlyFailed.length > 0) {
+        setLessonMilestones((m) => (m.sawOverloadOrFailure ? m : { ...m, sawOverloadOrFailure: true }));
         const failSet = new Set(newlyFailed.map((f) => f.id));
         const reasonMap = new Map(newlyFailed.map((f) => [f.id, f.reason]));
         setRecentlyFailedIds((prev) => {
@@ -354,6 +388,24 @@ export default function App() {
           const instantRatio = msg.achievedSimDeltaSec / wallElapsedSec;
           setSpeedRatio((prev) => prev * 0.65 + instantRatio * 0.35);
         }
+      };
+      worker.onerror = (err: ErrorEvent) => {
+        batchInFlightRef.current = null;
+        setIsRunning(false);
+        setActionError(
+          `Simulation worker encountered an error (${err.message || 'unknown error'}). Switched to local solver.`
+        );
+        try {
+          worker.terminate();
+        } catch {
+          // Ignore terminate error
+        }
+        workerRef.current = null;
+      };
+      worker.onmessageerror = () => {
+        batchInFlightRef.current = null;
+        setIsRunning(false);
+        setActionError('Simulation worker message serialization failed. Switched to local solver.');
       };
       workerRef.current = worker;
       return () => {
@@ -562,6 +614,7 @@ export default function App() {
         }
         setSolverResult(out.solverResult);
       }
+      setLessonMilestones((m) => (m.assembledMcu ? m : { ...m, assembledMcu: true }));
       return res;
     },
     [commitSchematic]
@@ -569,6 +622,7 @@ export default function App() {
 
   const handleStepMcuInstruction = useCallback((compId: string) => {
     setIsRunning(false);
+    setLessonMilestones((m) => (m.steppedMcu ? m : { ...m, steppedMcu: true }));
     const reqId = ++dcSeqRef.current;
     if (workerRef.current) {
       workerRef.current.postMessage({
@@ -942,9 +996,123 @@ export default function App() {
   );
 
   const handleSaveJson = useCallback(() => {
-    downloadProjectJson(schematicRef.current);
-    setIsDirty(false);
+    try {
+      downloadProjectJson(schematicRef.current);
+      setActionError(null);
+      setIsDirty(false);
+      setLessonMilestones((m) => ({ ...m, exportedCount: m.exportedCount + 1 }));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save project JSON.');
+    }
   }, []);
+
+  const handleStartLesson = useCallback(
+    (lessonId: string) => {
+      const lesson = GUIDED_LESSONS.find((l) => l.id === lessonId);
+      if (!lesson) return;
+      if (isDirty && !window.confirm(`Discard unsaved changes and start Lesson ${lesson.number}: "${lesson.title}"?`)) {
+        return;
+      }
+      const nextSch = lesson.createCircuit();
+      resetHistory(nextSch);
+      const firstMcu = nextSch.components.find((c) => c.type === 'rv32i_mcu' || c.type === 'mcs51_mcu');
+      setActiveMcuId(firstMcu?.id ?? null);
+      setMcuFallbackSnapshots({});
+      setSelectedCompIds(firstMcu ? [firstMcu.id] : []);
+      setSelectedWireIds([]);
+      setThermalStates({});
+      setRecentlyFailedIds(new Set());
+      setEvents([]);
+      setSimTimeMs(0);
+      clearScopeBuffer();
+      setIsDirty(false);
+      setIsRunning(true);
+      setActiveLessonId(lesson.id);
+      setLessonPanelOpen(true);
+      setCompletedLessonStepIds(new Set());
+      setLessonMilestones({
+        assembledMcu: false,
+        steppedMcu: false,
+        visitedArchitecture: lesson.defaultDockTab === 'architecture',
+        toggledWidget: false,
+        exportedCount: 0,
+        sawOverloadOrFailure: false,
+      });
+      if (lesson.defaultDockTab) {
+        setDockOpen(true);
+        setDockTab(lesson.defaultDockTab);
+      }
+      setTimeout(handleZoomFit, 30);
+    },
+    [isDirty, resetHistory, clearScopeBuffer, handleZoomFit]
+  );
+
+  const activeLesson = useMemo(
+    () => GUIDED_LESSONS.find((l) => l.id === activeLessonId) ?? null,
+    [activeLessonId]
+  );
+
+  // Detect overload telemetry so lesson checks catch overload transitions even before failure completes
+  useEffect(() => {
+    if (!solverResult) return;
+    const anyOver = Object.values(solverResult.telemetry).some(
+      (t) => t.operatingState === 'OVERLOADED' || t.operatingState === 'FAILED'
+    );
+    if (anyOver) {
+      setLessonMilestones((m) => (m.sawOverloadOrFailure ? m : { ...m, sawOverloadOrFailure: true }));
+    }
+  }, [solverResult]);
+
+  // Evaluate active lesson step checks and latch completed IDs green
+  useEffect(() => {
+    if (!activeLesson) return;
+    const ctx = {
+      schematic,
+      solverResult,
+      thermalStates,
+      events,
+      overlays,
+      dockOpen,
+      dockTab,
+      selectedCompIds,
+      probeTargets,
+      scopeSampleCount: scopeBufferRef.current.times.length,
+      activeMcuSnapshot,
+      milestones: lessonMilestones,
+    };
+    const newlyDone: string[] = [];
+    for (const step of activeLesson.steps) {
+      if (!completedLessonStepIds.has(step.id)) {
+        try {
+          if (step.check(ctx)) newlyDone.push(step.id);
+        } catch {
+          // Guard against malformed check expressions
+        }
+      }
+    }
+    if (newlyDone.length > 0) {
+      setCompletedLessonStepIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyDone) next.add(id);
+        return next;
+      });
+    }
+  }, [
+    activeLesson,
+    schematic,
+    solverResult,
+    thermalStates,
+    events,
+    overlays,
+    dockOpen,
+    dockTab,
+    selectedCompIds,
+    probeTargets,
+    scopeRevision,
+    activeMcuSnapshot,
+    lessonMilestones,
+    completedLessonStepIds,
+  ]);
 
   const handleOpenFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1069,7 +1237,18 @@ export default function App() {
   const hasFailedParts = schematic.components.some((c) => c.failed);
 
   return (
-    <ErrorBoundary getSchematic={() => schematicRef.current}>
+    <ErrorBoundary
+      getSchematic={() => schematicRef.current}
+      onResetStarter={() => {
+        resetHistory(createStarterCircuit());
+        setSelectedCompIds([]);
+        setSelectedWireIds([]);
+        setEvents([]);
+        setThermalStates({});
+        clearScopeBuffer();
+        setIsDirty(false);
+      }}
+    >
       {/* Hidden file picker for Open Project */}
       <input
         ref={fileInputRef}
@@ -1122,11 +1301,25 @@ export default function App() {
           hasSelection={selectedCompIds.length > 0 || selectedWireIds.length > 0}
           hasClipboard={Boolean(clipboard && clipboard.components.length > 0)}
           hasFailedParts={hasFailedParts}
+          hasMcu={mcuComponents.length > 0}
+          activeLessonId={activeLessonId}
+          lessonPanelOpen={lessonPanelOpen}
           onNewProject={handleNewProject}
           onOpenProject={() => fileInputRef.current?.click()}
           onExportPng={() => setExportModalFormat('png')}
           onExportSvg={() => setExportModalFormat('svg')}
           onExportJson={handleSaveJson}
+          onExportSourceCode={() => {
+            try {
+              exportAllMcuSourceCode(schematicRef.current);
+              setActionError(null);
+              setLessonMilestones((m) => ({ ...m, exportedCount: m.exportedCount + 1 }));
+            } catch (err) {
+              setActionError(err instanceof Error ? err.message : 'Failed to export MCU source code.');
+            }
+          }}
+          onExportPdf={() => setExportModalFormat('pdf')}
+          onExportZip={() => setExportModalFormat('zip')}
           onUndo={undo}
           onRedo={redo}
           onCut={handleCut}
@@ -1158,6 +1351,8 @@ export default function App() {
           onZoomOut={() => setZoom((z) => Math.max(0.35, z * 0.87))}
           onZoomFit={handleZoomFit}
           onAddPartAtCenter={handleAddPartAtCenter}
+          onStartLesson={handleStartLesson}
+          onToggleLessonPanel={() => setLessonPanelOpen((o) => !o)}
           onLoadExample={handleLoadExample}
           onRunSelfTest={() => setSelfTestResults(runAllSelfTests())}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1178,6 +1373,28 @@ export default function App() {
             <button
               type="button"
               onClick={() => setFileError(null)}
+              className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[#6E6A85] hover:bg-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Action / export / solver worker error banner */}
+        {actionError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between rounded-xl border border-[#E5484D]/40 bg-[#FDF2F2] px-4 py-2 text-[12px] text-[#1B1530]"
+          >
+            <div>
+              <span className="mr-2 font-semibold uppercase tracking-wider text-[#E5484D]">
+                Operation Error
+              </span>
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
               className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[#6E6A85] hover:bg-white"
             >
               Dismiss
@@ -1228,10 +1445,32 @@ export default function App() {
               scopeRevision={scopeRevision}
               probeTargets={probeTargets}
               isRunning={isRunning}
+              schematic={schematic}
+              solverResult={solverResult}
+              thermalStates={thermalStates}
               mcuComponents={mcuComponents}
               activeMcuComponent={activeMcuComponent}
               activeMcuSnapshot={activeMcuSnapshot}
-              onChangeTab={setDockTab}
+              enabledWidgets={enabledWidgets}
+              onToggleWidget={(id) => {
+                setLessonMilestones((m) => (m.toggledWidget ? m : { ...m, toggledWidget: true }));
+                setEnabledWidgets((prev) =>
+                  prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+                );
+              }}
+              onResetWidgets={() =>
+                setEnabledWidgets(DASHBOARD_WIDGET_DEFS.map((w) => w.id))
+              }
+              onExportPdf={() => setExportModalFormat('pdf')}
+              onExportZip={() => setExportModalFormat('zip')}
+              onChangeTab={(tab) => {
+                setDockTab(tab);
+                if (tab === 'architecture') {
+                  setLessonMilestones((m) =>
+                    m.visitedArchitecture ? m : { ...m, visitedArchitecture: true }
+                  );
+                }
+              }}
               onToggleOpen={() => setDockOpen((o) => !o)}
               onClearEvents={() => setEvents([])}
               onClearScope={clearScopeBuffer}
@@ -1279,6 +1518,16 @@ export default function App() {
               setDockTab(tab);
             }}
           />
+
+          {lessonPanelOpen && activeLesson && (
+            <LessonPanel
+              lesson={activeLesson}
+              completedStepIds={completedLessonStepIds}
+              onSelectLesson={handleStartLesson}
+              onResetLesson={() => handleStartLesson(activeLesson.id)}
+              onClose={() => setLessonPanelOpen(false)}
+            />
+          )}
         </div>
       </div>
 
@@ -1301,22 +1550,85 @@ export default function App() {
             commitSchematic(updated, false);
             const fmt = exportModalFormat;
             setExportModalFormat(null);
-            if (fmt === 'svg') {
-              exportCircuitSvg({
-                schematic: updated,
-                projectName: projName,
-                studentName: stuName,
-                svgViewportElement: svgRef.current,
-                overlays,
-              });
-            } else {
-              await exportCircuitPng({
-                schematic: updated,
-                projectName: projName,
-                studentName: stuName,
-                svgViewportElement: svgRef.current,
-                overlays,
-              });
+            try {
+              if (fmt === 'svg') {
+                exportCircuitSvg({
+                  schematic: updated,
+                  projectName: projName,
+                  studentName: stuName,
+                  svgViewportElement: svgRef.current,
+                  overlays,
+                });
+              } else if (fmt === 'png') {
+                await exportCircuitPng({
+                  schematic: updated,
+                  projectName: projName,
+                  studentName: stuName,
+                  svgViewportElement: svgRef.current,
+                  overlays,
+                });
+              } else {
+                const allMcuSnaps: Record<string, McuSnapshot | undefined> = {};
+                for (const m of mcuComponents) {
+                  allMcuSnaps[m.id] = solverResult?.telemetry[m.id]?.mcu ?? mcuFallbackSnapshots[m.id];
+                }
+                const now = new Date();
+                if (fmt === 'pdf') {
+                  let schematicPngDataUrl: string | null = null;
+                  try {
+                    const { blob } = await buildExportPngBlob({
+                      schematic: updated,
+                      projectName: projName,
+                      studentName: stuName,
+                      svgViewportElement: svgRef.current,
+                      overlays,
+                    });
+                    schematicPngDataUrl = await blobToDataUrl(blob);
+                  } catch {
+                    // Fallback cleanly to vector schematic in PDF
+                  }
+                  exportPdfReport({
+                    schematic: updated,
+                    projectName: projName,
+                    studentName: stuName,
+                    solverResult,
+                    thermalStates,
+                    events,
+                    scopeData: scopeBufferRef.current,
+                    probeTargets,
+                    simTimeMs,
+                    failureMode,
+                    enabledWidgets,
+                    mcuSnapshots: allMcuSnaps,
+                    schematicPngDataUrl,
+                    createdDate: now,
+                  });
+                } else if (fmt === 'zip') {
+                  await exportAllZipBundle({
+                    schematic: updated,
+                    projectName: projName,
+                    studentName: stuName,
+                    solverResult,
+                    thermalStates,
+                    events,
+                    scopeData: scopeBufferRef.current,
+                    probeTargets,
+                    simTimeMs,
+                    failureMode,
+                    enabledWidgets,
+                    mcuSnapshots: allMcuSnaps,
+                    svgViewportElement: svgRef.current,
+                    overlays,
+                    createdDate: now,
+                  });
+                }
+              }
+              setActionError(null);
+              setLessonMilestones((m) => ({ ...m, exportedCount: m.exportedCount + 1 }));
+            } catch (err) {
+              setActionError(
+                err instanceof Error ? err.message : `Failed to export ${fmt.toUpperCase()}.`
+              );
             }
           }}
           onClose={() => setExportModalFormat(null)}

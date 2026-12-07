@@ -5,6 +5,7 @@ import type {
   McuPinTarget,
   McuRegisterEntry,
   McuSnapshot,
+  McuTraceEntry,
 } from './types';
 
 export const RV32I_ROM_SIZE = 4096;
@@ -60,15 +61,23 @@ export class Rv32iCore {
   flagC = false;
 
   addrToLine: Record<number, number> = {};
+  codeSizeBytes = 0;
   changedRegs = new Set<number>();
   changedRamAddrs = new Set<number>();
   changedMmio = new Set<number>();
+
+  // Lightweight circular execution trace (zero string allocation in hot loop)
+  traceCapacity = 64;
+  private traceSeq = 0;
+  private traceBuf: { seq: number; pc: number; instr: number; nextPc: number; memCode: number }[] = [];
+  private traceWriteIdx = 0;
 
   loadProgram(assembled: AssembleResult): void {
     this.rom.fill(0);
     const len = Math.min(this.rom.length, assembled.rom.length);
     this.rom.set(assembled.rom.subarray(0, len));
     this.addrToLine = { ...assembled.addrToLine };
+    this.codeSizeBytes = assembled.codeSizeBytes;
     this.reset();
   }
 
@@ -108,6 +117,9 @@ export class Rv32iCore {
     this.changedRegs.clear();
     this.changedRamAddrs.clear();
     this.changedMmio.clear();
+    this.traceSeq = 0;
+    this.traceBuf = [];
+    this.traceWriteIdx = 0;
   }
 
   pushUartRx(bytes: number[]): void {
@@ -412,13 +424,15 @@ export class Rv32iCore {
       };
     }
 
-    const instr = this.readMem32(this.pc) >>> 0;
+    const execPc = this.pc >>> 0;
+    const instr = this.readMem32(execPc) >>> 0;
     const opcode = instr & 0x7f;
     const rd = (instr >>> 7) & 0x1f;
     const funct3 = (instr >>> 12) & 0x7;
     const rs1 = (instr >>> 15) & 0x1f;
     const rs2 = (instr >>> 20) & 0x1f;
     const funct7 = (instr >>> 25) & 0x7f;
+    let memCode = 0; // 0=none, 1=ram_r, 2=ram_w, 3=mmio_r, 4=mmio_w
 
     const immI = (instr >> 20);
     const immS = (((instr >> 25) << 5) | ((instr >>> 7) & 0x1f));
@@ -477,6 +491,7 @@ export class Rv32iCore {
       }
       case 0x03: {
         const addr = (a + immI) >>> 0;
+        memCode = addr >= RV32I_MMIO_BASE ? 3 : 1;
         switch (funct3) {
           case 0: {
             const v = this.readMem8(addr);
@@ -502,6 +517,7 @@ export class Rv32iCore {
       }
       case 0x23: {
         const addr = (a + immS) >>> 0;
+        memCode = addr >= RV32I_MMIO_BASE ? 4 : 2;
         switch (funct3) {
           case 0:
             this.writeMem8(addr, b);
@@ -579,6 +595,16 @@ export class Rv32iCore {
 
     this.pc = nextPc < RV32I_ROM_SIZE ? nextPc : 0;
     this.cycles++;
+
+    const cap = Math.max(16, this.traceCapacity);
+    const rec = { seq: ++this.traceSeq, pc: execPc, instr, nextPc: this.pc, memCode };
+    if (this.traceBuf.length < cap) {
+      this.traceBuf.push(rec);
+    } else {
+      this.traceBuf[this.traceWriteIdx] = rec;
+      this.traceWriteIdx = (this.traceWriteIdx + 1) % cap;
+    }
+
     const woke = this.tickPeripherals(1);
 
     return {
@@ -729,6 +755,196 @@ export class Rv32iCore {
       ramPreview: this.ram.slice(0, 256),
       sfrOrMmioPreview: mmioEntries,
       changedRamAddrs: Array.from(this.changedRamAddrs),
+      codeSizeBytes: this.codeSizeBytes,
+      trace: this.getTraceEntries(),
     };
   }
+
+  getTraceEntries(): McuTraceEntry[] {
+    const n = this.traceBuf.length;
+    if (n === 0) return [];
+    const out: McuTraceEntry[] = [];
+    const start = n < this.traceCapacity ? 0 : this.traceWriteIdx;
+    for (let i = 0; i < n; i++) {
+      const rec = this.traceBuf[(start + i) % n];
+      out.push(decodeRv32iTraceEntry(rec.seq, rec.pc, rec.instr, rec.nextPc, rec.memCode, this.addrToLine[rec.pc] ?? 0));
+    }
+    return out;
+  }
+}
+
+function regName(r: number): string {
+  return RV32I_ABI_NAMES[r] ?? `x${r}`;
+}
+
+function decodeRv32iTraceEntry(
+  seq: number,
+  pc: number,
+  instr: number,
+  nextPc: number,
+  memCode: number,
+  line: number
+): McuTraceEntry {
+  const opcode = instr & 0x7f;
+  const rd = (instr >>> 7) & 0x1f;
+  const funct3 = (instr >>> 12) & 0x7;
+  const rs1 = (instr >>> 15) & 0x1f;
+  const rs2 = (instr >>> 20) & 0x1f;
+  const funct7 = (instr >>> 25) & 0x7f;
+
+  const immI = instr >> 20;
+  const immS = ((instr >> 25) << 5) | ((instr >>> 7) & 0x1f);
+  const immB =
+    ((instr >> 31) << 12) |
+    (((instr >>> 7) & 1) << 11) |
+    (((instr >>> 25) & 0x3f) << 5) |
+    (((instr >>> 8) & 0xf) << 1);
+  const immU = (instr >>> 12) & 0xfffff;
+  const immJ =
+    ((instr >> 31) << 20) |
+    (((instr >>> 12) & 0xff) << 12) |
+    (((instr >>> 20) & 1) << 11) |
+    (((instr >>> 21) & 0x3ff) << 1);
+
+  let mnemonic = `WORD 0x${instr.toString(16).padStart(8, '0').toUpperCase()}`;
+  let outRd = 0;
+  let outRs1 = -1;
+  let outRs2 = -1;
+  let isLoad = false;
+  let isStore = false;
+  let isBranch = false;
+  let isJump = false;
+  let branchTaken = false;
+  let aluActive = false;
+
+  switch (opcode) {
+    case 0x37:
+      mnemonic = `LUI ${regName(rd)}, 0x${immU.toString(16).toUpperCase()}`;
+      outRd = rd;
+      aluActive = true;
+      break;
+    case 0x17:
+      mnemonic = `AUIPC ${regName(rd)}, 0x${immU.toString(16).toUpperCase()}`;
+      outRd = rd;
+      aluActive = true;
+      break;
+    case 0x6f:
+      mnemonic = rd === 0 ? `J 0x${((pc + immJ) >>> 0).toString(16).toUpperCase()}` : `JAL ${regName(rd)}, 0x${((pc + immJ) >>> 0).toString(16).toUpperCase()}`;
+      outRd = rd;
+      isJump = true;
+      branchTaken = true;
+      break;
+    case 0x67:
+      mnemonic = `JALR ${regName(rd)}, ${immI}(${regName(rs1)})`;
+      outRd = rd;
+      outRs1 = rs1;
+      isJump = true;
+      branchTaken = true;
+      aluActive = true;
+      break;
+    case 0x63: {
+      const bNames: Record<number, string> = { 0: 'BEQ', 1: 'BNE', 4: 'BLT', 5: 'BGE', 6: 'BLTU', 7: 'BGEU' };
+      const target = (pc + immB) >>> 0;
+      mnemonic = `${bNames[funct3] ?? 'BR'} ${regName(rs1)}, ${regName(rs2)}, 0x${target.toString(16).toUpperCase()}`;
+      outRs1 = rs1;
+      outRs2 = rs2;
+      isBranch = true;
+      branchTaken = nextPc !== ((pc + 4) >>> 0);
+      aluActive = true;
+      break;
+    }
+    case 0x03: {
+      const lNames: Record<number, string> = { 0: 'LB', 1: 'LH', 2: 'LW', 4: 'LBU', 5: 'LHU' };
+      mnemonic = `${lNames[funct3] ?? 'LD'} ${regName(rd)}, ${immI}(${regName(rs1)})`;
+      outRd = rd;
+      outRs1 = rs1;
+      isLoad = true;
+      aluActive = true;
+      break;
+    }
+    case 0x23: {
+      const sNames: Record<number, string> = { 0: 'SB', 1: 'SH', 2: 'SW' };
+      mnemonic = `${sNames[funct3] ?? 'ST'} ${regName(rs2)}, ${immS}(${regName(rs1)})`;
+      outRs1 = rs1;
+      outRs2 = rs2;
+      isStore = true;
+      aluActive = true;
+      break;
+    }
+    case 0x13: {
+      if (instr === 0x00000013) {
+        mnemonic = 'NOP';
+      } else {
+        const shamt = immI & 0x1f;
+        const iNames: Record<number, string> = {
+          0: 'ADDI',
+          1: 'SLLI',
+          2: 'SLTI',
+          3: 'SLTIU',
+          4: 'XORI',
+          5: instr & 0x40000000 ? 'SRAI' : 'SRLI',
+          6: 'ORI',
+          7: 'ANDI',
+        };
+        const opName = iNames[funct3] ?? 'ALUI';
+        const val = funct3 === 1 || funct3 === 5 ? shamt : immI;
+        mnemonic = `${opName} ${regName(rd)}, ${regName(rs1)}, ${val}`;
+        outRd = rd;
+        outRs1 = rs1;
+        aluActive = true;
+      }
+      break;
+    }
+    case 0x33: {
+      let opName = 'ALU';
+      if (funct3 === 0) opName = funct7 === 0x20 ? 'SUB' : 'ADD';
+      else if (funct3 === 1) opName = 'SLL';
+      else if (funct3 === 2) opName = 'SLT';
+      else if (funct3 === 3) opName = 'SLTU';
+      else if (funct3 === 4) opName = 'XOR';
+      else if (funct3 === 5) opName = funct7 === 0x20 ? 'SRA' : 'SRL';
+      else if (funct3 === 6) opName = 'OR';
+      else if (funct3 === 7) opName = 'AND';
+      mnemonic = `${opName} ${regName(rd)}, ${regName(rs1)}, ${regName(rs2)}`;
+      outRd = rd;
+      outRs1 = rs1;
+      outRs2 = rs2;
+      aluActive = true;
+      break;
+    }
+    case 0x73:
+      if (instr === 0x10500073) mnemonic = 'WFI';
+      else if (instr === 0x30200073) {
+        mnemonic = 'MRET';
+        isJump = true;
+        branchTaken = true;
+      } else if (instr === 0x00100073) mnemonic = 'EBREAK';
+      else if (instr === 0x00000073) mnemonic = 'ECALL';
+      break;
+  }
+
+  const memAccess: McuTraceEntry['memAccess'] =
+    memCode === 1 ? 'ram_r' : memCode === 2 ? 'ram_w' : memCode === 3 ? 'mmio_r' : memCode === 4 ? 'mmio_w' : 'none';
+
+  return {
+    seq,
+    pc,
+    line,
+    hex: instr.toString(16).padStart(8, '0').toUpperCase(),
+    mnemonic,
+    bytes: 4,
+    baseCycles: 1,
+    opcode,
+    rd: outRd,
+    rs1: outRs1,
+    rs2: outRs2,
+    isLoad,
+    isStore,
+    isBranch,
+    isJump,
+    branchTaken,
+    memAccess,
+    aluActive,
+    regWriteActive: outRd > 0,
+  };
 }

@@ -79,9 +79,27 @@
   animation: smoke-rise 1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes bus-dash-flow {
+  from {
+    stroke-dashoffset: 16;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.bus-flow-active {
+  stroke-dasharray: 5 3;
+  animation: bus-dash-flow 0.65s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-smoke {
     animation: none;
     opacity: 0;
+  }
+  .bus-flow-active {
+    animation: none;
+    stroke-dasharray: none;
   }
 }

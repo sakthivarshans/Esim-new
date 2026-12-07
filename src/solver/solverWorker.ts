@@ -314,6 +314,34 @@ self.onmessage = (event: MessageEvent<SolverWorkerRequest>) => {
     };
     if (msg.type === 'SOLVE_DC' || msg.type === 'TRANSIENT_RESET') {
       self.postMessage({ type: 'DC_RESULT', id: msg.id, result: fallback });
+    } else if (msg.type === 'TRANSIENT_BATCH') {
+      const empty = new Float64Array(0);
+      self.postMessage({
+        type: 'TRANSIENT_BATCH_RESULT',
+        id: msg.id,
+        result: fallback,
+        simTimeMs: transientState ? transientState.simTimeSec * 1000 : 0,
+        achievedSimDeltaSec: 0,
+        thermalStates: transientState ? { ...transientState.thermalStates } : {},
+        newlyFailed: [],
+        newEvents: [],
+        times: empty,
+        ch0: new Float64Array(0),
+        ch1: new Float64Array(0),
+        ch2: new Float64Array(0),
+        ch3: new Float64Array(0),
+      });
+    } else if (
+      msg.type === 'MCU_LOAD_PROGRAM' ||
+      msg.type === 'MCU_STEP_INSTRUCTION' ||
+      msg.type === 'MCU_RESET_CORE' ||
+      msg.type === 'MCU_UART_RX'
+    ) {
+      self.postMessage({
+        type: 'MCU_ACTION_RESULT',
+        componentId: msg.componentId,
+        solverResult: fallback,
+      });
     }
   }
 };

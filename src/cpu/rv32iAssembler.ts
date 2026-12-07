@@ -768,6 +768,7 @@ export function assembleRv32i(source: string): AssembleResult {
     ok: errors.length === 0,
     arch: 'rv32i',
     rom: rom.slice(0, Math.max(romSize, 256)),
+    codeSizeBytes: pc,
     errors,
     listing,
     lineToAddr,

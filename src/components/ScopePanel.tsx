@@ -60,6 +60,14 @@ export const ScopePanel: React.FC<ScopePanelProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const decimScratchRef = useRef<{
+    capacity: number;
+    colMin: Float64Array;
+    colMax: Float64Array;
+    colCount: Int32Array;
+    colLastY: Float64Array;
+    colFirstY: Float64Array;
+  } | null>(null);
 
   const [enabledCh, setEnabledCh] = useState<Record<ScopeChannelId, boolean>>({
     1: true,
@@ -381,13 +389,25 @@ export const ScopePanel: React.FC<ScopePanelProps> = ({
         const arr = activeData.ch[ch - 1];
         const color = SCOPE_CHANNEL_COLORS[ch];
 
-        // Pixel-bucket decimation
+        // Pixel-bucket decimation using reusable scratch TypedArrays
         const pixCols = Math.ceil(plotW);
-        const colMin = new Float64Array(pixCols).fill(Infinity);
-        const colMax = new Float64Array(pixCols).fill(-Infinity);
-        const colCount = new Int32Array(pixCols);
-        const colLastY = new Float64Array(pixCols);
-        const colFirstY = new Float64Array(pixCols);
+        if (!decimScratchRef.current || decimScratchRef.current.capacity < pixCols) {
+          const cap = Math.max(pixCols, 1024);
+          decimScratchRef.current = {
+            capacity: cap,
+            colMin: new Float64Array(cap),
+            colMax: new Float64Array(cap),
+            colCount: new Int32Array(cap),
+            colLastY: new Float64Array(cap),
+            colFirstY: new Float64Array(cap),
+          };
+        }
+        const { colMin, colMax, colCount, colLastY, colFirstY } = decimScratchRef.current;
+        for (let k = 0; k < pixCols; k++) {
+          colMin[k] = Infinity;
+          colMax[k] = -Infinity;
+          colCount[k] = 0;
+        }
 
         let visiblePts = 0;
         for (let i = startIdx; i < times.length; i++) {

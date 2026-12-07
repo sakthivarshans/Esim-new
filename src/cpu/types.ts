@@ -16,11 +16,41 @@ export interface AssembleResult {
   ok: boolean;
   arch: McuArch;
   rom: Uint8Array;
+  codeSizeBytes: number;
   errors: AssemblerError[];
   listing: ListingLine[];
   lineToAddr: Record<number, number>;
   addrToLine: Record<number, number>;
   symbols: Record<string, number>;
+}
+
+export interface McuTraceEntry {
+  seq: number;
+  pc: number;
+  line: number;
+  hex: string;
+  mnemonic: string;
+  bytes: number;
+  baseCycles: number;
+  // RV32I pipeline metadata
+  opcode?: number;
+  rd?: number;
+  rs1?: number;
+  rs2?: number;
+  isLoad?: boolean;
+  isStore?: boolean;
+  isBranch?: boolean;
+  isJump?: boolean;
+  branchTaken?: boolean;
+  memAccess?: 'none' | 'ram_r' | 'ram_w' | 'mmio_r' | 'mmio_w';
+  aluActive?: boolean;
+  regWriteActive?: boolean;
+  // 8051 CISC metadata
+  ciscCategory?: 'alu' | 'mov' | 'branch' | 'bit' | 'muldiv' | 'stack' | 'nop';
+  usesDptr?: boolean;
+  usesRam?: boolean;
+  usesSfr?: boolean;
+  usesBitUnit?: boolean;
 }
 
 export interface McuPinTarget {
@@ -68,6 +98,8 @@ export interface McuSnapshot {
   ramPreview: Uint8Array;
   sfrOrMmioPreview: { label: string; addr: number; value: number; changed?: boolean }[];
   changedRamAddrs: number[];
+  codeSizeBytes?: number;
+  trace?: McuTraceEntry[];
 }
 
 export interface McuExecutionOutcome {
