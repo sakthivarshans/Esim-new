@@ -1,0 +1,6 @@
+{
+  "name": "VoltBench — Embedded & Circuit Simulator",
+  "description": "Client-side schematic editor, real physics MNA circuit solver, thermal overload modeling, and live electrical instrumentation for engineering students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

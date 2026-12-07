@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-app: #F6F5FB;
+    --bg-panel: #FFFFFF;
+    --border-panel: #E4E0F0;
+    --accent: #6C3BE8;
+    --accent-hover: #5B2DD0;
+    --accent-soft: #EFEAFD;
+    --ink: #1B1530;
+    --muted: #6E6A85;
+    --health-ok: #1FA971;
+    --health-warn: #E8A317;
+    --health-fail: #E5484D;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-app);
+    color: var(--ink);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-surface {
+  background-color: #FFFFFF;
+  border: 1px solid #E4E0F0;
+  box-shadow: 0 1px 3px rgba(27, 21, 48, 0.04);
+}
+
+/* Subtle custom scrollbars for sidebars and event logs */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: #D8D2EA;
+  border-radius: 3px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: #B9B0D6;
+}
+
+/* Smoke puff animation for failed components (1s functional burst) */
+@keyframes smoke-rise {
+  0% {
+    opacity: 0.85;
+    transform: translateY(0px) scale(0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) scale(1.6);
+  }
+}
+
+.animate-smoke {
+  animation: smoke-rise 1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-smoke {
+    animation: none;
+    opacity: 0;
+  }
+}
