@@ -1532,8 +1532,8 @@ export default function App() {
               </svg>
             </button>
           </div>
-        </div>
 
+          {/* Lesson Panel - Shows when lesson is active */}
           {lessonPanelOpen && activeLesson && (
             <LessonPanel
               lesson={activeLesson}
@@ -1657,6 +1657,7 @@ export default function App() {
           onClose={() => setMcuReferenceArch(null)}
         />
       )}
+      </div>
     </ErrorBoundary>
   );
 }
