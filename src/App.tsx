@@ -167,6 +167,10 @@ export default function App() {
     sawOverloadOrFailure: false,
   });
 
+  // Responsive layout state for mobile/tablet
+  const [showPartsPalette, setShowPartsPalette] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1258,32 +1262,8 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Narrow viewport notice (< 1280px) */}
-      <div className="flex h-screen w-screen items-center justify-center bg-[#F6F5FB] p-6 min-[1280px]:hidden">
-        <div className="panel-surface max-w-md rounded-2xl p-6 text-center">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6C3BE8]">
-            VoltBench Workspace
-          </div>
-          <h1 className="mt-1 text-[16px] font-semibold text-[#1B1530]">
-            Best on a laptop or larger screen
-          </h1>
-          <p className="mt-2 text-[13px] text-[#6E6A85]">
-            This schematic editor and live instrumentation layout requires at least 1280 px horizontal width.
-          </p>
-          {isDirty && (
-            <button
-              type="button"
-              onClick={handleSaveJson}
-              className="mt-4 rounded-lg bg-[#6C3BE8] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#5B2DD0]"
-            >
-              Download my project
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Main Desktop Workspace (>= 1280px, 12px outer margin, no page scroll) */}
-      <div className="hidden h-screen w-screen flex-col gap-3 overflow-hidden bg-[#F6F5FB] p-3 min-[1280px]:flex">
+      {/* Responsive Workspace - Works on all screen sizes */}
+      <div className="h-screen w-screen flex flex-col gap-3 overflow-hidden bg-[#F6F5FB] p-2 sm:p-3">
         <TopMenuBar
           projectName={schematic.name}
           isDirty={isDirty}
@@ -1402,15 +1382,32 @@ export default function App() {
           </div>
         )}
 
-        {/* Three-column body + bottom dock */}
-        <div className="flex min-h-0 flex-1 gap-3">
-          <PartsPalette
-            symbolStandard={symbolStandard}
-            searchInputRef={searchInputRef}
-            onPlacePartAtCenter={handleAddPartAtCenter}
-          />
+        {/* Three-column body + bottom dock - Responsive layout */}
+        <div className="flex min-h-0 flex-1 gap-2 sm:gap-3 overflow-hidden">
+          {/* Parts Palette - Hidden on mobile, visible on tablet+ */}
+          <div className="hidden sm:flex flex-col shrink-0 w-[240px]">
+            <PartsPalette
+              symbolStandard={symbolStandard}
+              searchInputRef={searchInputRef}
+              onPlacePartAtCenter={handleAddPartAtCenter}
+            />
+          </div>
 
-          <div className="flex min-w-0 flex-1 flex-col gap-3">
+          {/* Mobile Parts Palette Toggle Button */}
+          <div className="sm:hidden flex flex-col items-center justify-center shrink-0 w-10">
+            <button
+              type="button"
+              onClick={() => setShowPartsPalette(!showPartsPalette)}
+              className="rounded-lg border border-[#E4E0F0] bg-white p-2 text-[#6C3BE8] hover:bg-[#EFEAFD] transition-colors"
+              title="Toggle Parts Palette"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M3 5h8v8H3V5zm10 0h8v8h-8V5zM3 15h8v8H3v-8zm10 0h8v8h-8v-8z" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="flex min-w-0 flex-1 flex-col gap-2 sm:gap-3 overflow-hidden">
             <SchematicCanvas
               schematic={schematic}
               solverResult={solverResult}
@@ -1494,17 +1491,19 @@ export default function App() {
             />
           </div>
 
-          <InspectorPanel
-            schematic={schematic}
-            selectedCompIds={selectedCompIds}
-            selectedWireIds={selectedWireIds}
-            solverResult={solverResult}
-            thermalStates={thermalStates}
-            onUpdateProp={(compId, key, val) => handleTransientPropChange(compId, key, val)}
-            onUpdateMeta={(name, studentName) =>
-              commitSchematic({ ...schematicRef.current, name, studentName }, false)
-            }
-            onReplaceFailedPart={handleReplaceFailedPart}
+          {/* Inspector Panel - Hidden on mobile, visible on tablet+ */}
+          <div className="hidden lg:flex flex-col shrink-0 w-[280px]">
+            <InspectorPanel
+              schematic={schematic}
+              selectedCompIds={selectedCompIds}
+              selectedWireIds={selectedWireIds}
+              solverResult={solverResult}
+              thermalStates={thermalStates}
+              onUpdateProp={(compId, key, val) => handleTransientPropChange(compId, key, val)}
+              onUpdateMeta={(name, studentName) =>
+                commitSchematic({ ...schematicRef.current, name, studentName }, false)
+              }
+              onReplaceFailedPart={handleReplaceFailedPart}
             onRotateSelected={handleRotateSelected}
             onFlipSelected={() => handleFlipSelected('x')}
             onDeleteSelected={handleDeleteSelected}
@@ -1518,6 +1517,22 @@ export default function App() {
               setDockTab(tab);
             }}
           />
+          </div>
+
+          {/* Mobile Inspector Toggle Button */}
+          <div className="lg:hidden flex flex-col items-center justify-center shrink-0 w-10">
+            <button
+              type="button"
+              onClick={() => setShowInspector(!showInspector)}
+              className="rounded-lg border border-[#E4E0F0] bg-white p-2 text-[#6C3BE8] hover:bg-[#EFEAFD] transition-colors"
+              title="Toggle Inspector"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+          </div>
+        </div>
 
           {lessonPanelOpen && activeLesson && (
             <LessonPanel
@@ -1529,7 +1544,6 @@ export default function App() {
             />
           )}
         </div>
-      </div>
 
       {/* Modals */}
       {selfTestResults && (
