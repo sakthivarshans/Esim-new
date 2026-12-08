@@ -44,30 +44,37 @@
   box-shadow: 0 1px 3px rgba(27, 21, 48, 0.04);
 }
 
-/* Subtle custom scrollbars for sidebars and event logs */
+/* Custom scrollbars for sidebars and panels - VISIBLE & PROMINENT */
 /* WebKit browsers (Chrome, Safari, Edge) */
 .thin-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 
 .thin-scroll::-webkit-scrollbar-track {
-  background: transparent;
+  background: #F6F5FB;
+  border-radius: 5px;
 }
 
 .thin-scroll::-webkit-scrollbar-thumb {
-  background: #D8D2EA;
-  border-radius: 3px;
+  background: #9B8FB8;
+  border-radius: 5px;
+  border: 2px solid #F6F5FB;
 }
 
 .thin-scroll::-webkit-scrollbar-thumb:hover {
-  background: #B9B0D6;
+  background: #6C3BE8;
+  border: 2px solid #F6F5FB;
 }
 
-/* Firefox scrollbar support */
+.thin-scroll::-webkit-scrollbar-thumb:active {
+  background: #5B2DD0;
+}
+
+/* Firefox scrollbar support - more visible */
 .thin-scroll {
-  scrollbar-color: #D8D2EA transparent;
-  scrollbar-width: thin;
+  scrollbar-color: #9B8FB8 #F6F5FB;
+  scrollbar-width: auto;
 }
 
 /* Smoke puff animation for failed components (1s functional burst) */
