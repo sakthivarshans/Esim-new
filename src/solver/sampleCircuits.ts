@@ -837,6 +837,401 @@ function buildMcuExampleCircuit(opts: {
   };
 }
 
+/**
+ * EXPERIMENT 1: Button Controls LED (ON/OFF)
+ * Simple circuit: Battery + Switch + Resistor + LED + Ground
+ * No microcontroller, no programming required
+ */
+export function createExp1ButtonLedCircuit(): CircuitSchematic {
+  const commonGnd = 300; // Common GND node x-coordinate
+  return {
+    schemaVersion: 1,
+    name: 'Exp 1: Button Controls LED',
+    studentName: '',
+    components: [
+      {
+        id: 'c_v1',
+        type: 'battery',
+        ref: 'V1',
+        x: 100,
+        y: 200,
+        rotation: 0,
+        props: { voltage: 5, internalResistance: 0.1, maxCurrent: 2 },
+      },
+      {
+        id: 'c_gnd1',
+        type: 'ground',
+        ref: 'GND1',
+        x: commonGnd,
+        y: 300,
+        rotation: 0,
+        props: {},
+      },
+      {
+        id: 'c_sw1',
+        type: 'spst_switch',
+        ref: 'SW1',
+        x: 200,
+        y: 100,
+        rotation: 0,
+        props: { closed: false, maxCurrent: 2 },
+      },
+      {
+        id: 'c_r1',
+        type: 'resistor',
+        ref: 'R1',
+        x: 300,
+        y: 100,
+        rotation: 0,
+        props: { resistance: 330, powerRating: 0.25 },
+      },
+      {
+        id: 'c_d1',
+        type: 'led',
+        ref: 'D1',
+        x: 400,
+        y: 100,
+        rotation: 0,
+        props: { color: 'red', maxCurrent: 0.03 },
+      },
+    ],
+    wires: [
+      {
+        id: 'w_1',
+        points: [{ x: 100, y: 170 }, { x: 100, y: 100 }, { x: 170, y: 100 }],
+        from: { componentId: 'c_v1', pinId: 'pos' },
+        to: { componentId: 'c_sw1', pinId: 'a' },
+      },
+      {
+        id: 'w_2',
+        points: [{ x: 230, y: 100 }, { x: 270, y: 100 }],
+        from: { componentId: 'c_sw1', pinId: 'b' },
+        to: { componentId: 'c_r1', pinId: 'a' },
+      },
+      {
+        id: 'w_3',
+        points: [{ x: 330, y: 100 }, { x: 370, y: 100 }],
+        from: { componentId: 'c_r1', pinId: 'b' },
+        to: { componentId: 'c_d1', pinId: 'anode' },
+      },
+      {
+        id: 'w_4',
+        points: [{ x: 430, y: 100 }, { x: 450, y: 100 }, { x: 450, y: 280 }, { x: commonGnd, y: 280 }],
+        from: { componentId: 'c_d1', pinId: 'cathode' },
+      },
+      {
+        id: 'w_5',
+        points: [{ x: 100, y: 230 }, { x: 100, y: 280 }, { x: commonGnd, y: 280 }],
+        from: { componentId: 'c_v1', pinId: 'neg' },
+      },
+      {
+        id: 'w_6',
+        points: [{ x: commonGnd, y: 280 }, { x: commonGnd, y: 285 }],
+        to: { componentId: 'c_gnd1', pinId: 'gnd' },
+      },
+    ],
+  };
+}
+
+/**
+ * EXPERIMENT 2: LED Blink with Timer Control
+ * Requires: RV32I Microcontroller
+ * Student writes assembly code to blink LED via timer loop
+ * Code editor starts EMPTY - no pre-filled program
+ */
+export function createExp2BlinkCircuit(): CircuitSchematic {
+  return buildMcuExampleCircuit({
+    arch: 'rv32i',
+    presetIndex: 0,
+    name: 'Exp 2: LED Blink with Timer',
+    mode: 'blink',
+    clockHz: '1000000',
+  });
+}
+
+/**
+ * EXPERIMENT 3: Motor Speed Control with PWM
+ * Requires: RV32I Microcontroller + Motor Driver
+ * Student writes code to read potentiometer (ADC) and control motor speed (PWM)
+ * Code editor starts EMPTY - no pre-filled program
+ */
+export function createExp3MotorPwmCircuit(): CircuitSchematic {
+  const commonGnd = 300;
+  return {
+    schemaVersion: 1,
+    name: 'Exp 3: Motor Speed Control with PWM',
+    studentName: '',
+    components: [
+      {
+        id: 'c_v1',
+        type: 'battery',
+        ref: 'V1',
+        x: 80,
+        y: 200,
+        rotation: 0,
+        props: { voltage: 9, internalResistance: 0.1, maxCurrent: 2 },
+      },
+      {
+        id: 'c_gnd1',
+        type: 'ground',
+        ref: 'GND1',
+        x: commonGnd,
+        y: 300,
+        rotation: 0,
+        props: {},
+      },
+      {
+        id: 'c_rv1',
+        type: 'potentiometer',
+        ref: 'RV1',
+        x: 160,
+        y: 150,
+        rotation: 0,
+        props: { resistance: 10000, wiper: 50, powerRating: 0.25 },
+      },
+      {
+        id: 'c_u1',
+        type: 'rv32i_mcu',
+        ref: 'U1',
+        x: 260,
+        y: 180,
+        rotation: 0,
+        props: {
+          clockHz: '1000000',
+          vBrownOut: 2.7,
+          maxVoltage: 6.0,
+          maxPinCurrent: 0.025,
+          pinResistance: 100,
+          program: ''
+        },
+      },
+      {
+        id: 'c_r_load',
+        type: 'resistor',
+        ref: 'R_LOAD',
+        x: 380,
+        y: 100,
+        rotation: 0,
+        props: { resistance: 220, powerRating: 0.5 },
+      },
+    ],
+    wires: [
+      {
+        id: 'w_1',
+        points: [{ x: 80, y: 170 }, { x: 80, y: 150 }, { x: 130, y: 150 }],
+        from: { componentId: 'c_v1', pinId: 'pos' },
+        to: { componentId: 'c_rv1', pinId: 'a' },
+      },
+      {
+        id: 'w_2',
+        points: [{ x: 80, y: 170 }, { x: 230, y: 170 }],
+        from: { componentId: 'c_v1', pinId: 'pos' },
+        to: { componentId: 'c_u1', pinId: 'vcc' },
+      },
+      {
+        id: 'w_3',
+        points: [{ x: 190, y: 150 }, { x: 210, y: 150 }, { x: 210, y: 160 }, { x: 230, y: 160 }],
+        from: { componentId: 'c_rv1', pinId: 'wiper' },
+        to: { componentId: 'c_u1', pinId: 'a0' },
+        probeChannel: 2,
+      },
+      {
+        id: 'w_4',
+        points: [{ x: 160, y: 180 }, { x: 160, y: 240 }, { x: commonGnd, y: 240 }],
+        from: { componentId: 'c_rv1', pinId: 'b' },
+      },
+      {
+        id: 'w_5',
+        points: [{ x: 290, y: 170 }, { x: 350, y: 100 }],
+        from: { componentId: 'c_u1', pinId: 'p2' },
+        to: { componentId: 'c_r_load', pinId: 'a' },
+        probeChannel: 1,
+      },
+      {
+        id: 'w_6',
+        points: [{ x: 410, y: 100 }, { x: 440, y: 100 }, { x: 440, y: 240 }, { x: commonGnd, y: 240 }],
+        from: { componentId: 'c_r_load', pinId: 'b' },
+      },
+      {
+        id: 'w_7',
+        points: [{ x: 80, y: 230 }, { x: 80, y: 240 }, { x: commonGnd, y: 240 }],
+        from: { componentId: 'c_v1', pinId: 'neg' },
+      },
+      {
+        id: 'w_8',
+        points: [{ x: commonGnd, y: 240 }, { x: commonGnd, y: 285 }],
+        to: { componentId: 'c_gnd1', pinId: 'gnd' },
+      },
+      {
+        id: 'w_9',
+        points: [{ x: 290, y: 190 }, { x: 310, y: 190 }, { x: 310, y: 240 }, { x: commonGnd, y: 240 }],
+        from: { componentId: 'c_u1', pinId: 'gnd' },
+      },
+    ],
+  };
+}
+
+/*
+export function OLD_createExp3MotorPwmCircuit(): CircuitSchematic {
+  return {
+    schemaVersion: 1,
+    name: 'Exp 3: Motor Speed Control with PWM',
+    studentName: '',
+    components: [
+      {
+        id: 'c_v1',
+        type: 'battery',
+        ref: 'V1',
+        x: 80,
+        y: 220,
+        rotation: 0,
+        props: { voltage: 9, internalResistance: 0.1, maxCurrent: 3 },
+      },
+      {
+        id: 'c_gnd1',
+        type: 'ground',
+        ref: 'GND1',
+        x: 80,
+        y: 330,
+        rotation: 0,
+        props: {},
+      },
+      {
+        id: 'c_rv1',
+        type: 'potentiometer',
+        ref: 'RV1',
+        x: 160,
+        y: 220,
+        rotation: 90,
+        props: { resistance: 10000, wiper: 50, powerRating: 0.25 },
+      },
+      {
+        id: 'c_u1',
+        type: 'rv32i_mcu',
+        ref: 'U1',
+        x: 300,
+        y: 240,
+        rotation: 0,
+        props: {
+          clockHz: '1000000',
+          vBrownOut: 2.7,
+          maxVoltage: 6.0,
+          maxPinCurrent: 0.025,
+          pinResistance: 100,
+          program: '' // EMPTY - student writes code
+        },
+      },
+      {
+        id: 'c_r2',
+        type: 'resistor',
+        ref: 'R2',
+        x: 440,
+        y: 150,
+        rotation: 0,
+        props: { resistance: 100, powerRating: 0.5 },
+      },
+      {
+        id: 'c_relay1',
+        type: 'relay',
+        ref: 'RELAY1',
+        x: 520,
+        y: 240,
+        rotation: 0,
+        props: { coilResistance: 100, maxCoilCurrent: 0.1, spdt: true },
+      },
+      {
+        id: 'c_motor1',
+        type: 'dc_motor',
+        ref: 'M1',
+        x: 620,
+        y: 220,
+        rotation: 0,
+        props: { ratedVoltage: 9, maxCurrent: 1, inertia: 0.001 },
+      },
+      {
+        id: 'c_vm1',
+        type: 'voltmeter',
+        ref: 'VM1',
+        x: 620,
+        y: 320,
+        rotation: 90,
+        props: { maxVoltage: 20 },
+      },
+    ],
+    wires: [
+      {
+        id: 'w_1',
+        points: [{ x: 80, y: 190 }, { x: 160, y: 190 }, { x: 160, y: 180 }],
+        from: { componentId: 'c_v1', pinId: 'pos' },
+        to: { componentId: 'c_rv1', pinId: 'a' },
+      },
+      {
+        id: 'w_2',
+        points: [{ x: 160, y: 190 }, { x: 240, y: 190 }],
+        to: { componentId: 'c_u1', pinId: 'vcc' },
+      },
+      {
+        id: 'w_3',
+        points: [{ x: 160, y: 260 }, { x: 160, y: 300 }, { x: 80, y: 300 }],
+        from: { componentId: 'c_rv1', pinId: 'b' },
+      },
+      {
+        id: 'w_4',
+        points: [{ x: 240, y: 210 }, { x: 210, y: 210 }, { x: 210, y: 300 }, { x: 160, y: 300 }],
+        from: { componentId: 'c_u1', pinId: 'gnd' },
+      },
+      {
+        id: 'w_5',
+        points: [{ x: 80, y: 250 }, { x: 80, y: 310 }],
+        from: { componentId: 'c_v1', pinId: 'neg' },
+        to: { componentId: 'c_gnd1', pinId: 'gnd' },
+      },
+      {
+        id: 'w_6',
+        points: [{ x: 190, y: 220 }, { x: 200, y: 220 }, { x: 200, y: 230 }, { x: 240, y: 230 }],
+        from: { componentId: 'c_rv1', pinId: 'wiper' },
+        to: { componentId: 'c_u1', pinId: 'a0' },
+        probeChannel: 2,
+      },
+      {
+        id: 'w_7',
+        points: [{ x: 360, y: 170 }, { x: 400, y: 170 }],
+        from: { componentId: 'c_u1', pinId: 'p2' },
+        to: { componentId: 'c_r2', pinId: 'a' },
+        probeChannel: 1,
+      },
+      {
+        id: 'w_8',
+        points: [{ x: 480, y: 150 }, { x: 480, y: 180 }, { x: 520, y: 180 }],
+        from: { componentId: 'c_r2', pinId: 'b' },
+        to: { componentId: 'c_relay1', pinId: 'coil_a' },
+      },
+      {
+        id: 'w_9',
+        points: [{ x: 520, y: 300 }, { x: 520, y: 320 }, { x: 210, y: 320 }, { x: 210, y: 300 }],
+        from: { componentId: 'c_relay1', pinId: 'coil_b' },
+      },
+      {
+        id: 'w_10',
+        points: [{ x: 580, y: 220 }, { x: 620, y: 220 }, { x: 620, y: 190 }],
+        from: { componentId: 'c_relay1', pinId: 'com' },
+        to: { componentId: 'c_motor1', pinId: 'a' },
+      },
+      {
+        id: 'w_11',
+        points: [{ x: 620, y: 250 }, { x: 620, y: 280 }],
+        from: { componentId: 'c_motor1', pinId: 'b' },
+      },
+      {
+        id: 'w_12',
+        points: [{ x: 620, y: 280 }, { x: 210, y: 280 }, { x: 210, y: 300 }],
+        from: { componentId: 'c_motor1', pinId: 'b' },
+      },
+    ],
+  };
+}
+*/
+
 export const EXAMPLE_CIRCUITS: ExampleCircuitMeta[] = [
   {
     id: 'led_resistor',

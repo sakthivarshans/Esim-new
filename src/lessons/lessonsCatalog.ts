@@ -1,4 +1,7 @@
 import {
+  createExp1ButtonLedCircuit,
+  createExp2BlinkCircuit,
+  createExp3MotorPwmCircuit,
   createHalfWaveRectifierExample,
   createRcFilterExample,
   createStarterCircuit,
@@ -67,13 +70,9 @@ export const GUIDED_LESSONS: LessonDef[] = [
     number: 1,
     title: 'Button Controls LED (ON/OFF)',
     topic: 'Digital I/O · Beginner',
-    summary: 'Press a button to turn an LED ON. Release button to turn OFF. Learn GPIO input and output control.',
+    summary: 'Press a button to turn an LED ON. Release button to turn OFF. Simple analog circuit - no programming required.',
     defaultDockTab: 'scope',
-    createCircuit: () => {
-      const base = cloneCircuit(createStarterCircuit());
-      base.name = 'Exp 1: Button Controls LED';
-      return base;
-    },
+    createCircuit: createExp1ButtonLedCircuit,
     steps: [
       {
         id: 'exp1_s1',
@@ -108,18 +107,11 @@ export const GUIDED_LESSONS: LessonDef[] = [
   {
     id: 'exp_02_led_blink',
     number: 2,
-    title: 'LED Blink with Button Control',
-    topic: 'Timing & Control · Beginner',
-    summary: 'Press button to make LED blink automatically. Release button and LED stops. Learn timing and loops.',
-    defaultDockTab: 'scope',
-    createCircuit: () => {
-      const base = cloneCircuit(createStarterCircuit());
-      base.name = 'Exp 2: LED Blink Button';
-      base.components = base.components.map((c) =>
-        c.id === 'c_sw1' ? { ...c, props: { ...c.props, closed: false } } : c
-      );
-      return base;
-    },
+    title: 'LED Blink with Timer Control',
+    topic: 'Microcontroller & Timing · Beginner',
+    summary: 'Write RV32I assembly code to blink an LED using a timer loop. Learn how microcontrollers control digital outputs.',
+    defaultDockTab: 'code',
+    createCircuit: createExp2BlinkCircuit,
     steps: [
       {
         id: 'exp2_s1',
@@ -157,23 +149,10 @@ export const GUIDED_LESSONS: LessonDef[] = [
     id: 'exp_03_motor_pwm',
     number: 3,
     title: 'Motor Speed Control with PWM',
-    topic: 'Analog & PWM · Beginner',
-    summary: 'Use potentiometer to control motor speed. Learn how MCUs adjust power output with PWM signals.',
-    defaultDockTab: 'scope',
-    createCircuit: () => {
-      const base = cloneCircuit(createStarterCircuit());
-      base.name = 'Exp 3: Motor PWM Control';
-      base.components = base.components.map((c) => {
-        if (c.id === 'c_r1') {
-          return { ...c, props: { ...c.props, resistance: 100 } };
-        }
-        if (c.id === 'c_v1') {
-          return { ...c, props: { ...c.props, voltage: 9 } };
-        }
-        return c;
-      });
-      return base;
-    },
+    topic: 'ADC, PWM & Power Control · Beginner',
+    summary: 'Write RV32I code to read a potentiometer (ADC) and control motor speed (PWM). Learn analog input and power regulation.',
+    defaultDockTab: 'code',
+    createCircuit: createExp3MotorPwmCircuit,
     steps: [
       {
         id: 'exp3_s1',
