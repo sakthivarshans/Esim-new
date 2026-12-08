@@ -48,7 +48,7 @@ export const PartsPalette: React.FC<PartsPaletteProps> = ({
   return (
     <aside
       aria-label="Parts Palette"
-      className="panel-surface flex w-[240px] shrink-0 flex-col rounded-2xl overflow-hidden"
+      className="panel-surface flex w-[240px] h-full shrink-0 flex-col rounded-2xl overflow-hidden"
     >
       <div className="border-b border-[#E4E0F0] px-3 py-2.5">
         <div className="flex items-center justify-between">
