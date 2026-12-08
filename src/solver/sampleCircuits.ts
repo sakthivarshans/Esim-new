@@ -1006,13 +1006,13 @@ export function createExp3MotorPwmCircuit(): CircuitSchematic {
         },
       },
       {
-        id: 'c_r_load',
-        type: 'resistor',
-        ref: 'R_LOAD',
+        id: 'c_motor1',
+        type: 'dc_motor',
+        ref: 'M1',
         x: 380,
         y: 100,
         rotation: 0,
-        props: { resistance: 220, powerRating: 0.5 },
+        props: { ratedVoltage: 9, maxCurrent: 1, inertia: 0.001 },
       },
     ],
     wires: [
@@ -1044,13 +1044,13 @@ export function createExp3MotorPwmCircuit(): CircuitSchematic {
         id: 'w_5',
         points: [{ x: 290, y: 170 }, { x: 350, y: 100 }],
         from: { componentId: 'c_u1', pinId: 'p2' },
-        to: { componentId: 'c_r_load', pinId: 'a' },
+        to: { componentId: 'c_motor1', pinId: 'a' },
         probeChannel: 1,
       },
       {
         id: 'w_6',
         points: [{ x: 410, y: 100 }, { x: 440, y: 100 }, { x: 440, y: 240 }, { x: commonGnd, y: 240 }],
-        from: { componentId: 'c_r_load', pinId: 'b' },
+        from: { componentId: 'c_motor1', pinId: 'b' },
       },
       {
         id: 'w_7',
