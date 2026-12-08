@@ -164,10 +164,42 @@ Esim-new/
 ## 🎓 Learning Resources
 
 ### **Built-In Learning**
-1. **Lessons** - 12 progressive lessons from "Your First Circuit" to "ADC Sensors"
+1. **Lessons** - 10 progressive lessons from beginner to advanced
 2. **Examples** - Pre-built example circuits to load and study
 3. **Docs** - Complete documentation for all components and UI
 4. **Self-Test** - Run automated tests to check your circuits
+
+### **Module 1: Embedded Systems Basics - 3 Beginner Experiments**
+
+**Experiment 1: Button Controls LED (ON/OFF)** ⭐ Super Beginner
+- Learn: GPIO input and output control
+- Build: Button switch controlling an LED
+- Measure: LED brightness and current
+- Time: 5-10 minutes
+- Concepts: Digital I/O, switch debouncing basics
+
+**Experiment 2: LED Blink with Button Control** ⭐ Beginner
+- Learn: Timing, loops, and controlled switching
+- Build: Push button triggers automatic LED blinking pattern
+- Measure: Blink frequency on oscilloscope
+- Time: 10-15 minutes
+- Concepts: Timing loops, power dissipation, LED brightness control
+
+**Experiment 3: Motor Speed Control with PWM** ⭐ Beginner
+- Learn: PWM (Pulse Width Modulation) for power control
+- Build: Potentiometer controls motor speed via PWM signal
+- Measure: Power delivery, current draw
+- Time: 15-20 minutes
+- Concepts: Analog input (ADC), PWM output, motor control, embedded systems architecture
+
+### **Advanced Lessons: Architecture & Performance (Lessons 4-10)**
+- Ohm's Law & Circuit Analysis
+- Thermal failure & component ratings
+- Transistor switching & control
+- AC analysis & filtering
+- Diode rectifiers & power supplies
+- RV32I RISC-V microcontroller programming
+- RISC vs CISC architecture comparison
 
 ### **Getting Help**
 - Press `?` for keyboard shortcuts

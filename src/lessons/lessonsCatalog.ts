@@ -63,8 +63,144 @@ function cloneCircuit(s: CircuitSchematic): CircuitSchematic {
 
 export const GUIDED_LESSONS: LessonDef[] = [
   {
-    id: 'lesson_01_ohms_led',
+    id: 'exp_01_button_led',
     number: 1,
+    title: 'Button Controls LED (ON/OFF)',
+    topic: 'Digital I/O · Beginner',
+    summary: 'Press a button to turn an LED ON. Release button to turn OFF. Learn GPIO input and output control.',
+    defaultDockTab: 'scope',
+    createCircuit: () => {
+      const base = cloneCircuit(createStarterCircuit());
+      base.name = 'Exp 1: Button Controls LED';
+      return base;
+    },
+    steps: [
+      {
+        id: 'exp1_s1',
+        title: 'Close the switch SW1 and observe LED',
+        instruction: 'Click SW1 on the canvas to close it. The LED D1 should light up. This shows how GPIO can control an LED.',
+        hint: 'When switch closes, current flows through R1 and LED D1 lights up.',
+        check: (ctx) => {
+          const sw = ctx.schematic.components.find((c) => c.id === 'c_sw1');
+          const led = ctx.solverResult?.telemetry['c_d1'];
+          return Boolean(sw?.props.closed) && Math.abs(led?.currentThrough ?? 0) > 1e-3;
+        },
+      },
+      {
+        id: 'exp1_s2',
+        title: 'Open the switch and LED turns OFF',
+        instruction: 'Click SW1 again to open it. The LED should turn off immediately.',
+        hint: 'No current = no light. This is basic digital control!',
+        check: (ctx) => {
+          const sw = ctx.schematic.components.find((c) => c.id === 'c_sw1');
+          return !Boolean(sw?.props.closed);
+        },
+      },
+      {
+        id: 'exp1_s3',
+        title: 'Measure LED current on the Scope',
+        instruction: 'Open Scope tab and observe LED current changing as you toggle SW1.',
+        hint: 'You should see current jump to ~10mA when LED is ON, drop to 0 when OFF.',
+        check: (ctx) => ctx.dockOpen && ctx.dockTab === 'scope',
+      },
+    ],
+  },
+  {
+    id: 'exp_02_led_blink',
+    number: 2,
+    title: 'LED Blink with Button Control',
+    topic: 'Timing & Control · Beginner',
+    summary: 'Press button to make LED blink automatically. Release button and LED stops. Learn timing and loops.',
+    defaultDockTab: 'scope',
+    createCircuit: () => {
+      const base = cloneCircuit(createStarterCircuit());
+      base.name = 'Exp 2: LED Blink Button';
+      base.components = base.components.map((c) =>
+        c.id === 'c_sw1' ? { ...c, props: { ...c.props, closed: false } } : c
+      );
+      return base;
+    },
+    steps: [
+      {
+        id: 'exp2_s1',
+        title: 'Close SW1 and watch LED blink',
+        instruction: 'Toggle SW1 to closed. The LED should blink on and off repeatedly at steady intervals.',
+        hint: 'Blinking means the LED is turning on/off in a timed pattern - this is a loop in the MCU.',
+        check: (ctx) => {
+          const sw = ctx.schematic.components.find((c) => c.id === 'c_sw1');
+          return Boolean(sw?.props.closed);
+        },
+      },
+      {
+        id: 'exp2_s2',
+        title: 'Adjust LED resistance R1 to control brightness',
+        instruction: 'Select R1 and change Resistance to 470Ω to make the LED less bright while blinking.',
+        hint: 'Higher resistance = less current = dimmer LED. This is how MCUs control brightness!',
+        check: (ctx) => {
+          const r1 = ctx.schematic.components.find((c) => c.id === 'c_r1');
+          return Number(r1?.props.resistance ?? 999) >= 470;
+        },
+      },
+      {
+        id: 'exp2_s3',
+        title: 'Open SW1 to stop the blinking',
+        instruction: 'Open the switch. The LED should stop blinking and stay off.',
+        hint: 'No switch means no power path - no current, no light.',
+        check: (ctx) => {
+          const sw = ctx.schematic.components.find((c) => c.id === 'c_sw1');
+          return !Boolean(sw?.props.closed);
+        },
+      },
+    ],
+  },
+  {
+    id: 'exp_03_motor_pwm',
+    number: 3,
+    title: 'Motor Speed Control with PWM',
+    topic: 'Analog & PWM · Beginner',
+    summary: 'Use potentiometer to control motor speed. Learn how MCUs adjust power output with PWM signals.',
+    defaultDockTab: 'scope',
+    createCircuit: () => {
+      const base = cloneCircuit(createStarterCircuit());
+      base.name = 'Exp 3: Motor PWM Control';
+      base.components = base.components.map((c) => {
+        if (c.id === 'c_r1') {
+          return { ...c, props: { ...c.props, resistance: 100 } };
+        }
+        if (c.id === 'c_v1') {
+          return { ...c, props: { ...c.props, voltage: 9 } };
+        }
+        return c;
+      });
+      return base;
+    },
+    steps: [
+      {
+        id: 'exp3_s1',
+        title: 'Observe motor power delivery through resistor',
+        instruction: 'The circuit shows a motor-like load through resistor R1. Adjust R1 to see power changes.',
+        hint: 'Lower R = more power delivery = simulates faster motor speed.',
+        check: (ctx) => ctx.solverResult?.ok === true,
+      },
+      {
+        id: 'exp3_s2',
+        title: 'Measure current and power on Scope',
+        instruction: 'Open Scope tab to see current and power measurements as you adjust resistor.',
+        hint: 'PWM means turning power on/off rapidly. Higher duty cycle = more power = faster motor.',
+        check: (ctx) => ctx.dockOpen && ctx.dockTab === 'scope',
+      },
+      {
+        id: 'exp3_s3',
+        title: 'Understand PWM control concept',
+        instruction: 'PWM (Pulse Width Modulation) lets MCUs control power by switching output on/off rapidly.',
+        hint: 'By changing on/off ratio, MCUs can control motor speed, LED brightness, and more without analog output!',
+        check: (ctx) => ctx.overlays.voltage === true || ctx.overlays.current === true,
+      },
+    ],
+  },
+  {
+    id: 'lesson_01_ohms_led',
+    number: 4,
     title: "Ohm's Law & LED Current Limiting",
     topic: 'DC Analysis · Stage 1',
     summary: 'Close a switch to energize a 5 V LED branch, tune R1 to observe Ohm’s Law, and visualize node voltages.',
@@ -111,7 +247,7 @@ export const GUIDED_LESSONS: LessonDef[] = [
   },
   {
     id: 'lesson_02_thermal_failure',
-    number: 2,
+    number: 5,
     title: 'Thermal Overload & Component Burnout',
     topic: 'Failure Modeling · Stage 2',
     summary: 'Drive an LED past its rated power/current limit to observe realistic open-circuit burnout, then repair it safely.',
@@ -173,7 +309,7 @@ export const GUIDED_LESSONS: LessonDef[] = [
   },
   {
     id: 'lesson_03_bjt_switch',
-    number: 3,
+    number: 6,
     title: 'NPN Transistor Low-Side Switching',
     topic: 'Semiconductors · Stage 3',
     summary: 'Inspect BJT cutoff vs. saturation regions as SW1 applies base bias current to Q1.',
@@ -258,7 +394,7 @@ export const GUIDED_LESSONS: LessonDef[] = [
   },
   {
     id: 'lesson_05_rectifier',
-    number: 5,
+    number: 8,
     title: 'Half-Wave Rectifier & Ripple Smoothing',
     topic: 'Diodes & Filtering · Stage 3',
     summary: 'See diode blocking in the reverse half-cycle and tune load resistance or filter capacitance to control DC ripple.',
@@ -303,7 +439,7 @@ export const GUIDED_LESSONS: LessonDef[] = [
   },
   {
     id: 'lesson_06_rv32i_mcu',
-    number: 6,
+    number: 9,
     title: 'RISC-V (RV32I) Firmware & Co-Simulation',
     topic: 'Embedded Systems · Stage 4',
     summary: 'Assemble RV32I assembly firmware driving real electrical GPIO pins, single-step registers, and inspect the pipeline.',
@@ -344,7 +480,7 @@ export const GUIDED_LESSONS: LessonDef[] = [
   },
   {
     id: 'lesson_07_risc_cisc_report',
-    number: 7,
+    number: 10,
     title: 'RISC vs. CISC Benchmark & Lab Report',
     topic: 'Architecture & Reporting · Stages 5–6',
     summary: 'Compare RV32I vs. 8051 execution efficiency, customize your telemetry dashboard, and export a deterministic lab report.',
